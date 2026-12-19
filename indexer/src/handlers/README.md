@@ -4,16 +4,22 @@ This directory contains specialized handlers for processing specific Soroban con
 
 ## Overview
 
-The indexer automatically invokes these handlers when processing events with matching function names:
+The indexer registers these handlers with `router/registry.js` during live
+polling and backfill:
 
+- **bet_placed** → `handleBetPlacedEvent()` - Records bets and updates market totals
 - **claim** → `handleClaim()` - Records payout claims and updates user balances
 - **fee_withdrawn** → `handleFeeWithdrawn()` - Records fee withdrawals and deducts from balances
 - **reward_points** → `handleRewardPoints()` - Records loyalty reward points
+- **oracle_submission** → `handleOracleSubmission()` - Records submissions and updates market state
+- **oracle_dispute** → `handleOracleDispute()` - Records disputes and updates market state
+- **oracle_finalized** → `handleOracleFinalized()` - Records finalized outcomes
+- **council_vote** → Routed and persisted as a contract event
 
 ## Handler Architecture
 
 Each handler:
-1. Receives a decoded event from the main indexer loop
+1. Receives the decoded event from `dispatchContractEvent()`
 2. Validates event structure and extracts relevant data
 3. Performs database operations (inserts records, updates balances)
 4. Logs the operation for monitoring
@@ -92,19 +98,19 @@ To add a new event handler:
 1. Create a new file: `indexer/src/handlers/yourEvent.js`
 2. Export a handler function: `export async function handleYourEvent(decodedEvent) { ... }`
 3. Add the export to `indexer/src/handlers/index.js`
-4. Wire it into the indexer in `indexer/src/index.js`:
-   ```javascript
-   switch (decoded.function) {
-     case "your_event":
-       await handleYourEvent(decoded);
-       break;
-   }
-   ```
+4. Add its topic mapping to `registerAllHandlers()` in `indexer/src/handlers/index.js`
 5. Optionally add a human-readable description in `indexer/src/decoder.js`
 
 ## Testing
 
-Run the integration tests to verify handler behavior:
+Run the registration test with:
+
+```bash
+cd indexer
+node --test src/handlers/handlers.test.js
+```
+
+Run the database-backed handler integration tests when PostgreSQL is available:
 
 ```bash
 cd indexer

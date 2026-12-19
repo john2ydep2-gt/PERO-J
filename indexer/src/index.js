@@ -1,14 +1,25 @@
 import dotenv from "dotenv";
-import { SorobanRpc, StrKey } from "@stellar/stellar-sdk";
-import { startApi } from "./api.js";
+import { rpc as SorobanRpc, StrKey } from "@stellar/stellar-sdk";
 import { db } from "./db.js";
 import { registerFixtures } from "./registerFixtures.js";
 import { reloadSacMap } from "./sac.js";
 import { validateNetwork } from "./validateNetwork.js";
 import { resolvePollMs } from "./resolvePollMs.js";
-import { handleOracleSubmission } from "./handlers/oracle_submission.js";
-import { handleOracleDispute } from "./handlers/oracle_dispute.js";
-import { handleOracleFinalized } from "./handlers/oracle_finalized.js";
+import { decode, evictContractMeta } from "./decoder.js";
+import {
+  dispatchContractEvent,
+  isExplorerUpdateEvent,
+  updateEventContractId,
+} from "./router/registry.js";
+import { registerAllHandlers } from "./handlers/index.js";
+import { startDlqRetryWorker } from "./dlq-worker.js";
+import { startDriftDetector } from "./drift-detector.js";
+import {
+  getCouncilInactivityConfig,
+  startCouncilInactivityMonitor,
+} from "./monitors/councilInactivity.js";
+import { oracleDisputes } from "./oracleDisputes.js";
+import { detectReorg, fetchLedgerHashes, REORG_WINDOW } from "./reorg.js";
 import { health } from "./health-state.js";
 
 dotenv.config();
@@ -76,7 +87,11 @@ export function extractAddresses(values, found = new Set()) {
   return [...found];
 }
 
-export async function indexLedger(ledger, rpcClient = rpc) {
+export async function indexLedger(
+  ledger,
+  rpcClient = rpc,
+  { onlyLedger = null, database = db, submitOnchain = true, persistCursor = false } = {},
+) {
   const latestLedger = await rpcClient.getLatestLedger();
   const events = [];
   let cursor;
@@ -104,7 +119,7 @@ export async function indexLedger(ledger, rpcClient = rpc) {
   }
 
   const decodedEvents = [];
-  for (const ev of events) {
+  for (const [eventIndex, ev] of events.entries()) {
     // On-chain `update` events from the explorer contract let us invalidate
     // the in-memory ABI cache immediately, instead of waiting for the 60s LRU
     // TTL to expire, so an ABI update is reflected near-instantly.
@@ -115,57 +130,40 @@ export async function indexLedger(ledger, rpcClient = rpc) {
       }
     }
 
-    const nextCursor = res.cursor;
-    if (
-      reachedEndLedger ||
-      res.events.length === 0 ||
-      !nextCursor ||
-      nextCursor === paginationCursor
-    ) {
-      break;
-    }
-    await db.upsertEvent(decoded);
-    // Fire-and-forget after commit: Redis failures never block indexing.
-    void publish(`stellar:events:${decoded.function}`, {
-      type: decoded.function,
-      market_id: decoded.contract_id,
-      timestamp: new Date().toISOString(),
-      state: { ledger: decoded.ledger, tx_hash: decoded.tx_hash, description: decoded.description },
-    });
-    console.log(`[${ev.ledger}] ${decoded.function}: ${decoded.description}`);
-
-    // Route oracle events to their handlers
-    const topics = ev.topic.map((t) => {
-      try {
-        return typeof t.sym === "function" ? t.sym() : t.value?.()?.sym?.() ?? String(t);
-      } catch {
-        return String(t);
-      }
-    });
-    
-    const data = ev.value;
-
-    if (decoded.function === "oracle_submission") {
-      await handleOracleSubmission(decoded, topics, data);
-    } else if (decoded.function === "oracle_dispute") {
-      await handleOracleDispute(decoded, topics, data);
-    } else if (decoded.function === "oracle_finalized") {
-      await handleOracleFinalized(decoded, topics, data);
+    try {
+      const decoded = await decode(ev);
+      decodedEvents.push({
+        rawEvent: ev,
+        decoded: {
+          ...decoded,
+          event_index: Number.isSafeInteger(ev.eventIndex) ? ev.eventIndex : eventIndex,
+        },
+      });
+    } catch (error) {
+      await sendToDeadLetter(ev, error instanceof Error ? error.message : String(error));
     }
   }
 
-  // Commit the whole ledger batch atomically in a single transaction.
-  await db.upsertEvents(batch);
-  for (const decoded of batch) {
+  for (const { decoded } of decodedEvents) {
+    await database.upsertEvent(decoded);
+  }
+  for (const { rawEvent, decoded } of decodedEvents) {
+    await dispatchContractEvent(rawEvent, {
+      decodedEvent: decoded,
+      database,
+      submitOnchain,
+    });
     console.log(`[${decoded.ledger}] ${decoded.function}: ${decoded.description}`);
   }
-  eventsProcessed.inc(batch.length);
 
   // Record the time we finished processing this ledger batch
   health.lastIndexedAt = Date.now();
   health.lastLedger = latestLedger.sequence;
+  if (persistCursor) {
+    await database.setCursor(onlyLedger ?? latestLedger.sequence);
+  }
 
-  return latestLedger.sequence;
+  return onlyLedger ?? latestLedger.sequence;
 }
 
 /**
@@ -206,25 +204,7 @@ async function sendToDeadLetter(ev, reason) {
  * @param {object} ev - Raw event object from SorobanRpc.getEvents()
  * @returns {boolean}
  */
-export function isExplorerUpdateEvent(ev) {
-  if (!EXPLORER_CONTRACT_ID || ev.contractId !== EXPLORER_CONTRACT_ID) {
-    return false;
-  }
-  const topic = ev.topic?.[0];
-  if (!topic) {
-    return false;
-  }
-  try {
-    const symbol =
-      typeof topic.sym === "function" ? topic.sym() : topic.value?.()?.sym();
-    return symbol === "update";
-  } catch {
-    return false;
-  }
-}
-
-  return onlyLedger ?? latestLedger;
-}
+export { isExplorerUpdateEvent };
 
 let shuttingDown = false;
 let stopCouncilInactivityMonitor;
@@ -258,12 +238,18 @@ async function runMigrations() {
 }
 
 async function run() {
+  registerAllHandlers();
   await runMigrations();
   await registerFixtures().catch((err) => {
     console.error("[fixtures] failed to register ABI fixtures:", err.message);
   });
 
-  startApi();
+  try {
+    const { startApi } = await import("./api.js");
+    startApi();
+  } catch (error) {
+    console.error("[indexer] API failed to start:", error.message);
+  }
 
   const stopDlqWorker = startDlqRetryWorker(db, (payload) => db.upsertEvent(payload));
   const stopDriftDetector = startDriftDetector(db);
@@ -302,7 +288,7 @@ async function run() {
         cursor = forkLedger;
       }
 
-      const latest = await indexLedger(cursor);
+      const latest = await indexLedger(cursor, rpc, { persistCursor: true });
       const hashes = await fetchLedgerHashes(RPC_URL, latest, 1);
       if (hashes.has(latest)) {
         await db.recordLedger(latest, hashes.get(latest), REORG_WINDOW);
@@ -311,7 +297,6 @@ async function run() {
       consecutiveErrors = 0;
     } catch (err) {
       consecutiveErrors++;
-      errors.inc();
       console.error("Indexer error:", err.message);
       if (consecutiveErrors >= RPC_ERROR_THRESHOLD) {
         console.warn(`${consecutiveErrors} consecutive RPC errors — recreating RPC client`);
@@ -325,7 +310,6 @@ async function run() {
   stopDlqWorker();
   stopDriftDetector();
   await db.close();
-  process.exit(lockLost ? 1 : 0);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -11,7 +11,7 @@
 const DEFAULT_TTL_MS = 60 * 1000;
 const DEFAULT_MAX_ENTRIES = 256;
 
-class AbiLruCache {
+export class AbiLruCache {
   constructor({ ttlMs = DEFAULT_TTL_MS, maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
     this.ttlMs = ttlMs;
     this.maxEntries = maxEntries;
@@ -56,7 +56,7 @@ class AbiLruCache {
   }
 }
 
-const abiCache = new AbiLruCache();
+export const abiCache = new AbiLruCache();
 
 /**
  * Detect an `update` event emitted by the explorer contract.
@@ -64,7 +64,7 @@ const abiCache = new AbiLruCache();
  * @param {object} ev indexer event
  * @returns {boolean}
  */
-function isExplorerUpdateEvent(ev) {
+export function isExplorerUpdateEvent(ev) {
   if (!ev || typeof ev !== 'object') return false;
 
   const topic = ev.topic || ev.event || ev.name;
@@ -85,7 +85,7 @@ function isExplorerUpdateEvent(ev) {
  * @param {string} contractId
  * @returns {boolean} whether an entry was removed
  */
-function evictContractMeta(contractId) {
+export function evictContractMeta(contractId) {
   if (!contractId) return false;
   return abiCache.evict(contractId);
 }
@@ -97,7 +97,7 @@ function evictContractMeta(contractId) {
  * @param {object} ev indexer event
  * @returns {boolean} whether an eviction happened
  */
-function handleIndexerEvent(ev) {
+export function handleIndexerEvent(ev) {
   if (!isExplorerUpdateEvent(ev)) return false;
 
   const contractId = ev.contractId || ev.contract || ev.source;
@@ -113,7 +113,7 @@ function handleIndexerEvent(ev) {
  * @param {string} marketId - Market identifier to invalidate
  * @returns {Promise<void>}
  */
-async function invalidateMarketCache(marketId) {
+export async function invalidateMarketCache(marketId) {
   // If Redis client is available, invalidate cache entries for this market
   // For now, this is a placeholder - actual Redis integration would go here
   // when the project adds Redis caching for market data
@@ -135,13 +135,4 @@ async function invalidateMarketCache(marketId) {
   return Promise.resolve();
 }
 
-module.exports = {
-  AbiLruCache,
-  abiCache,
-  isExplorerUpdateEvent,
-  evictContractMeta,
-  handleIndexerEvent,
-  invalidateMarketCache,
-  DEFAULT_TTL_MS,
-  DEFAULT_MAX_ENTRIES,
-};
+export { DEFAULT_TTL_MS, DEFAULT_MAX_ENTRIES };

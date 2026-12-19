@@ -1,7 +1,8 @@
-import { StrKey, scValToNative } from "@stellar/stellar-sdk";
-import { db } from "../db.js";
-import { decode, evictContractMeta } from "../decoder.js";
-import { submitEvent } from "../contract.js";
+import { StrKey, scValToNative } from '@stellar/stellar-sdk';
+import { db } from '../db.js';
+import { decode, evictContractMeta } from '../decoder.js';
+import { submitEvent } from '../contract.js';
+import { incCounter } from '../metrics.js';
 
 const handlers = new Map();
 
@@ -12,26 +13,31 @@ function key(domain, action) {
 function eventAction(event) {
   const topic = event.topic?.[0];
   if (!topic) {
-    return "unknown";
+    return 'unknown';
   }
 
   try {
-    if (typeof topic.sym === "function") {
+    if (typeof topic.sym === 'function') {
       return topic.sym();
     }
     const value = scValToNative(topic);
-    return typeof value === "symbol" ? (value.description ?? "unknown") : String(value);
+    return typeof value === 'symbol'
+      ? (value.description ?? 'unknown')
+      : String(value);
   } catch {
-    return "unknown";
+    return 'unknown';
   }
 }
 
 async function persistDecodedEvent(event, context = {}) {
   const decodeEvent = context.decodeEvent ?? decode;
   const database = context.database ?? db;
-  const submit = context.submitOnchain === false ? async () => null : (context.submit ?? submitEvent);
+  const submit =
+    context.submitOnchain === false
+      ? async () => null
+      : (context.submit ?? submitEvent);
   const logger = context.logger ?? console;
-  const decoded = await decodeEvent(event);
+  const decoded = context.decodedEvent ?? (await decodeEvent(event));
   const onchainSeq = await submit(decoded);
   if (onchainSeq !== null) {
     decoded.onchain_seq = onchainSeq;
@@ -42,11 +48,18 @@ async function persistDecodedEvent(event, context = {}) {
 }
 
 export function registerEventHandler(domain, action, handler) {
-  if (typeof domain !== "string" || !domain || typeof action !== "string" || !action) {
-    throw new TypeError("Event handler domain and action must be non-empty strings");
+  if (
+    typeof domain !== 'string' ||
+    !domain ||
+    typeof action !== 'string' ||
+    !action
+  ) {
+    throw new TypeError(
+      'Event handler domain and action must be non-empty strings',
+    );
   }
-  if (typeof handler !== "function") {
-    throw new TypeError("Event handler must be a function");
+  if (typeof handler !== 'function') {
+    throw new TypeError('Event handler must be a function');
   }
 
   const handlerKey = key(domain, action);
@@ -68,13 +81,16 @@ export function isExplorerUpdateEvent(event) {
   return Boolean(
     explorerContractId &&
       event.contractId === explorerContractId &&
-      eventAction(event) === "update"
+      eventAction(event) === 'update',
   );
 }
 
 export function updateEventContractId(event) {
   try {
-    const bytes = event.topic?.[1]?.bytes();
+    const topic = event.topic?.[1];
+    const rawBytes =
+      typeof topic?.bytes === 'function' ? topic.bytes() : topic?.bytes;
+    const bytes = rawBytes?.value ?? rawBytes;
     return bytes ? StrKey.encodeContract(bytes) : null;
   } catch {
     return null;
@@ -89,27 +105,40 @@ async function handleExplorerUpdate(event) {
 }
 
 export async function dispatchContractEvent(event, context = {}) {
-  const domain = event.contractId ?? "unknown";
+  const domain = event.contractId ?? 'unknown';
   const action = eventAction(event);
   const handler =
     handlers.get(key(domain, action)) ??
-    handlers.get(key(domain, "*")) ??
-    handlers.get(key("*", action));
+    handlers.get(key(domain, '*')) ??
+    handlers.get(key('*', action));
 
   if (isExplorerUpdateEvent(event)) {
     return handleExplorerUpdate(event);
   }
   if (handler) {
-    return handler(event, context);
+    const decodedEvent =
+      context.decodedEvent ?? (await (context.decodeEvent ?? decode)(event));
+    return handler(event, { ...context, decodedEvent });
   }
 
   const logger = context.logger ?? console;
-  logger.warn?.("[router] Unregistered contract event", {
+  const details = {
     domain,
     action,
     ledger: event.ledger,
     txHash: event.txHash ?? null,
-    fallback: "decode-and-persist",
-  });
+    fallback: 'decode-and-persist',
+  };
+  incCounter(
+    'indexer_unknown_events_total',
+    'Contract events without a registered handler',
+    {
+      topic: action,
+    },
+  );
+  logger.warn?.('[router] Unregistered contract event', details);
+  if (context.decodedEvent) {
+    return context.decodedEvent;
+  }
   return persistDecodedEvent(event, context);
 }

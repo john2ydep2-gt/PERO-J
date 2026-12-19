@@ -287,6 +287,7 @@ const migrations = [
         alerted    BOOLEAN NOT NULL DEFAULT FALSE,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+    `,
   },
   {
     id: 16,

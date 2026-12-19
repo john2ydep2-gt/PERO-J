@@ -239,6 +239,8 @@ Where documents and code disagree, the deployed contract is authoritative.
 | Capability | Status in this repository |
 | :--- | :--- |
 | Automated submission and finalization worker | Implemented in `oracle/` |
+| Automatic third-party challenges | Implemented in `oracle/src/workers/auto-challenge.js`; checks distinct adapter quorum, dynamic challenge bond and hot-wallet balance |
+| Contract event handler routing | Live indexing and backfill dispatch registered topics through `indexer/src/router/registry.js` |
 | Indexing submission, dispute and finalized events | Implemented in `indexer/` |
 | Council registry and threshold | Implemented in `contracts/explorer`; not yet read by the market contract |
 | `submit_outcome` | `contracts/market` has a different, admin-only, bondless version that resolves immediately |
