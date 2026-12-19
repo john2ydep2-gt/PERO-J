@@ -15,4 +15,4 @@ async function inspectAndChallenge(market, thirdPartySubmission, verifiedResult)
   return { action: 'PASS' };
 }
 
-module.exports = { inspectAndChallenge };
+export { inspectAndChallenge };

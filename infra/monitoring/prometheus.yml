@@ -43,6 +43,6 @@ scrape_configs:
     scrape_interval: 15s
     static_configs:
       - targets:
-          - oracle-daemon:3002
+          - oracle-daemon:8081
         labels:
           service: oracle-daemon

@@ -20,4 +20,4 @@ function evaluateConsensus(results, requiredQuorum = 3, thresholdPct = 0.66) {
   return { agreed: false, reason: 'NO_MAJORITY_CONSENSUS' };
 }
 
-module.exports = { evaluateConsensus };
+export { evaluateConsensus };

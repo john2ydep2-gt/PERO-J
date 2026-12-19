@@ -10,6 +10,7 @@ import { handleOracleSubmission } from "./handlers/oracle_submission.js";
 import { handleOracleDispute } from "./handlers/oracle_dispute.js";
 import { handleOracleFinalized } from "./handlers/oracle_finalized.js";
 import { health } from "./health-state.js";
+import { detectReorg, fetchLedgerHashes, REORG_WINDOW } from "./reorg.js";
 
 dotenv.config();
 
@@ -21,6 +22,77 @@ const POLL_MS = resolvePollMs();
 const LEADERBOARD_REFRESH_MS = 60_000;
 const RPC_ERROR_THRESHOLD = 3;
 
+export function parseRpcUrls(primaryUrl, fallbackUrls = "") {
+  return [
+    primaryUrl,
+    ...(typeof fallbackUrls === "string" ? fallbackUrls.split(",") : []),
+  ]
+    .map((url) => url?.trim())
+    .filter(Boolean)
+    .filter((url, index, urls) => urls.indexOf(url) === index);
+}
+
+export function createRpcFailoverPool({
+  primaryUrl,
+  fallbackUrls = "",
+  threshold = RPC_ERROR_THRESHOLD,
+  serverFactory = (url) => new SorobanRpc.Server(url, { allowHttp: true }),
+} = {}) {
+  const urls = parseRpcUrls(primaryUrl, fallbackUrls);
+  if (!urls.length) {
+    throw new Error("At least one Soroban RPC URL is required");
+  }
+  let activeIndex = 0;
+  let consecutiveErrors = 0;
+  let activeServer = serverFactory(urls[0]);
+
+  return {
+    get urls() {
+      return [...urls];
+    },
+    get activeUrl() {
+      return urls[activeIndex];
+    },
+    get activeIndex() {
+      return activeIndex;
+    },
+    get server() {
+      return activeServer;
+    },
+    get consecutiveErrors() {
+      return consecutiveErrors;
+    },
+    recordError() {
+      consecutiveErrors++;
+      if (consecutiveErrors < threshold) return false;
+      consecutiveErrors = 0;
+      if (urls.length > 1) {
+        activeIndex = activeIndex === 0 ? 1 : (activeIndex + 1) % urls.length;
+        if (activeIndex === 0) activeIndex = 1;
+        activeServer = serverFactory(urls[activeIndex]);
+        return true;
+      }
+      activeServer = serverFactory(urls[0]);
+      return true;
+    },
+    recordSuccess() {
+      consecutiveErrors = 0;
+    },
+    async probePrimaryRecovery() {
+      if (activeIndex === 0) return true;
+      try {
+        await serverFactory(urls[0]).getLatestLedger();
+        activeIndex = 0;
+        activeServer = serverFactory(urls[0]);
+        consecutiveErrors = 0;
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
 /**
  * Advisory lock id for the single active writer. Only the instance holding
  * it polls the RPC and writes; others stand by and take over on release.
@@ -29,7 +101,11 @@ const INDEXER_LOCK_ID = 837;
 const WRITER_STANDBY_POLL_MS = 5000;
 const WRITER_HEARTBEAT_MS = 5000;
 
-let rpc = new SorobanRpc.Server(RPC_URL, { allowHttp: true });
+export const rpcPool = createRpcFailoverPool({
+  primaryUrl: RPC_URL,
+  fallbackUrls: process.env.SOROBAN_RPC_FALLBACK_URLS,
+});
+let rpc = rpcPool.server;
 
 /**
  * Recursively walk decoded topic/data values and collect every Stellar
@@ -223,9 +299,6 @@ export function isExplorerUpdateEvent(ev) {
   }
 }
 
-  return onlyLedger ?? latestLedger;
-}
-
 let shuttingDown = false;
 let stopCouncilInactivityMonitor;
 
@@ -294,7 +367,7 @@ async function run() {
   while (!shuttingDown) {
     try {
       const forkLedger = await detectReorg((start, limit) =>
-        fetchLedgerHashes(RPC_URL, start, limit)
+        fetchLedgerHashes(rpcPool.activeUrl, start, limit)
       );
       if (forkLedger !== null) {
         console.warn(`[reorg] ledger hash mismatch at ${forkLedger} — rolling back and re-indexing`);
@@ -303,20 +376,32 @@ async function run() {
       }
 
       const latest = await indexLedger(cursor);
-      const hashes = await fetchLedgerHashes(RPC_URL, latest, 1);
+      const hashes = await fetchLedgerHashes(rpcPool.activeUrl, latest, 1);
       if (hashes.has(latest)) {
         await db.recordLedger(latest, hashes.get(latest), REORG_WINDOW);
       }
       cursor = latest + 1;
       consecutiveErrors = 0;
+      rpcPool.recordSuccess();
+      if (rpcPool.activeIndex > 0) {
+        const recovered = await rpcPool.probePrimaryRecovery();
+        if (recovered) {
+          rpc = rpcPool.server;
+          console.log(`[rpc] primary recovered: ${rpcPool.activeUrl}`);
+        }
+      }
     } catch (err) {
       consecutiveErrors++;
+      const switched = rpcPool.recordError();
       errors.inc();
       console.error("Indexer error:", err.message);
       if (consecutiveErrors >= RPC_ERROR_THRESHOLD) {
         console.warn(`${consecutiveErrors} consecutive RPC errors — recreating RPC client`);
-        rpc = new SorobanRpc.Server(RPC_URL, { allowHttp: true });
         consecutiveErrors = 0;
+      }
+      if (switched) {
+        rpc = rpcPool.server;
+        console.warn(`[rpc] switched to fallback: ${rpcPool.activeUrl}`);
       }
     }
     await new Promise((r) => setTimeout(r, POLL_MS));

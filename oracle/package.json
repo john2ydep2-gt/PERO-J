@@ -10,7 +10,7 @@
     "start": "node src/daemon.js",
     "start:daemon": "tsx src/daemon.js",
     "build": "tsc -p tsconfig.json",
-    "healthcheck": "node -e \"fetch('http://127.0.0.1:'+(process.env.PORT||8081)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
+    "healthcheck": "node -e \"fetch('http://127.0.0.1:'+(process.env.ORACLE_HEALTH_PORT||process.env.PORT||8081)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts"
   },

@@ -12,11 +12,14 @@ import {
 import { challengeWindowSeconds } from "./challenge-window.js";
 import { finalizeUncontestedMarkets } from "./workers/auto-finalizer.js";
 import { submitExpiredMarket } from "./workers/auto-submitter.js";
+import { CircuitBreaker } from "./circuitBreaker.js";
+import { checkHotWalletBalance } from "./walletMonitor.js";
+import { SorobanRpc, Keypair } from "@stellar/stellar-sdk";
 
 const POLL_MS = Number(process.env.ORACLE_POLL_MS) || 15_000;
 const FINALIZE_POLL_MS = Number(process.env.ORACLE_FINALIZE_POLL_MS) || 60_000;
 const HEARTBEAT_MS = Number(process.env.ORACLE_HEARTBEAT_MS) || 60_000;
-const HEALTH_PORT = Number(process.env.ORACLE_HEALTH_PORT) || 9101;
+const HEALTH_PORT = Number(process.env.ORACLE_HEALTH_PORT) || 8081;
 
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
@@ -33,7 +36,55 @@ export const metrics = {
   lastFinalizeAt: null,
   marketsFinalized: 0,
   finalizeErrors: 0,
+  circuitBreakerOpen: false,
+  walletBalance: null,
+  walletLow: false,
 };
+
+function escapeLabel(value) {
+  return String(value).replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/"/g, '\\"');
+}
+
+export function renderPrometheusMetrics() {
+  const uptimeSeconds = Math.floor((Date.now() - metrics.startedAt) / 1000);
+  return [
+    "# HELP peroj_oracle_uptime_seconds Oracle daemon uptime.",
+    "# TYPE peroj_oracle_uptime_seconds gauge",
+    `peroj_oracle_uptime_seconds ${uptimeSeconds}`,
+    "# HELP peroj_oracle_polls_total Oracle poll cycles.",
+    "# TYPE peroj_oracle_polls_total counter",
+    `peroj_oracle_polls_total ${metrics.polls}`,
+    "# HELP peroj_oracle_poll_errors_total Oracle poll errors.",
+    "# TYPE peroj_oracle_poll_errors_total counter",
+    `peroj_oracle_poll_errors_total ${metrics.pollErrors}`,
+    "# HELP peroj_oracle_markets_submitted_total Markets submitted by the oracle.",
+    "# TYPE peroj_oracle_markets_submitted_total counter",
+    `peroj_oracle_markets_submitted_total ${metrics.marketsSubmitted}`,
+    "# HELP peroj_oracle_resolution_halts_total Resolution halt events.",
+    "# TYPE peroj_oracle_resolution_halts_total counter",
+    `peroj_oracle_resolution_halts_total ${metrics.resolutionHalts}`,
+    "# HELP peroj_oracle_finalizations_total Markets finalized.",
+    "# TYPE peroj_oracle_finalizations_total counter",
+    `peroj_oracle_finalizations_total ${metrics.marketsFinalized}`,
+    "# HELP peroj_oracle_finalize_errors_total Finalization errors.",
+    "# TYPE peroj_oracle_finalize_errors_total counter",
+    `peroj_oracle_finalize_errors_total ${metrics.finalizeErrors}`,
+    "# HELP peroj_oracle_circuit_breaker_open Circuit breaker open state.",
+    "# TYPE peroj_oracle_circuit_breaker_open gauge",
+    `peroj_oracle_circuit_breaker_open ${metrics.circuitBreakerOpen ? 1 : 0}`,
+    "# HELP peroj_oracle_wallet_low Hot-wallet balance below configured floor.",
+    "# TYPE peroj_oracle_wallet_low gauge",
+    `peroj_oracle_wallet_low ${metrics.walletLow ? 1 : 0}`,
+    ...(metrics.walletBalance === null
+      ? []
+      : [
+          "# HELP peroj_oracle_wallet_balance_xlm Hot-wallet native balance.",
+          "# TYPE peroj_oracle_wallet_balance_xlm gauge",
+          `peroj_oracle_wallet_balance_xlm ${escapeLabel(metrics.walletBalance)}`,
+        ]),
+    "",
+  ].join("\n");
+}
 
 /**
  * Scan for expired open markets and submit each one, stopping as soon as
@@ -43,6 +94,7 @@ export async function pollOnce(
   db = pool,
   submit = submitExpiredMarket,
   canResolve = async () => true,
+  submitDeps = {},
 ) {
   const { rows } = await db.query(
     "SELECT id, slug, category, params FROM markets WHERE ends_at <= NOW() AND status = 'open' ORDER BY ends_at",
@@ -54,7 +106,7 @@ export async function pollOnce(
       break;
     }
     try {
-      if (await submit(db, market, { canResolve })) {
+      if (await submit(db, market, { canResolve, ...submitDeps })) {
         metrics.marketsSubmitted++;
       }
     } catch (err) {
@@ -83,6 +135,11 @@ async function run() {
   let timer;
   let finalizeTimer;
 
+  const circuitBreaker = new CircuitBreaker(
+    Number(process.env.ORACLE_CIRCUIT_BREAKER_MAX_LOSSES) || 3,
+    Number(process.env.ORACLE_CIRCUIT_BREAKER_COOLDOWN_MS) || 3600000,
+  );
+
   const councilConfig = getCouncilInactivityConfig();
   const stopCouncilMonitor = councilConfig
     ? startCouncilInactivityMonitor({ config: councilConfig })
@@ -106,10 +163,19 @@ async function run() {
 
   const loop = async () => {
     try {
+      const canResolve = async () => {
+        if (circuitBreaker.isOpen()) {
+          metrics.circuitBreakerOpen = true;
+          return false;
+        }
+        metrics.circuitBreakerOpen = false;
+        return guard ? guard.isResolutionAllowed() : true;
+      };
       await pollOnce(
         pool,
         submitExpiredMarket,
-        guard ? () => guard.isResolutionAllowed() : undefined,
+        canResolve,
+        { circuitBreaker },
       );
     } catch (err) {
       metrics.pollErrors++;
@@ -141,8 +207,42 @@ async function run() {
     HEARTBEAT_MS,
   );
 
+  let walletTimer = null;
+  const walletPublicKey = process.env.ORACLE_HOT_WALLET_PUBLIC_KEY
+    || (process.env.ORACLE_HOT_WALLET_SECRET
+      ? Keypair.fromSecret(process.env.ORACLE_HOT_WALLET_SECRET).publicKey()
+      : null);
+  if (walletPublicKey) {
+    const rpcUrl = process.env.SOROBAN_RPC_URL || "https://soroban-testnet.stellar.org";
+    const walletServer = new SorobanRpc.Server(rpcUrl, { allowHttp: true });
+    const walletFloor = Number(process.env.ORACLE_HOT_WALLET_MIN_FLOOR_XLM) || 50;
+    const checkWallet = async () => {
+      try {
+        const status = await checkHotWalletBalance(walletServer, walletPublicKey, walletFloor);
+        metrics.walletBalance = status.balance;
+        metrics.walletLow = status.isLow;
+        if (status.isLow) {
+          console.warn(
+            `[wallet-monitor] low hot-wallet balance: ${status.balance} XLM < ${status.minFloor} XLM`,
+          );
+        }
+      } catch (err) {
+        console.error(`[wallet-monitor] failed: ${err.message}`);
+      }
+    };
+    await checkWallet();
+    walletTimer = setInterval(checkWallet, HEARTBEAT_MS);
+  } else {
+    console.warn("[wallet-monitor] disabled: set ORACLE_HOT_WALLET_PUBLIC_KEY or ORACLE_HOT_WALLET_SECRET");
+  }
+
   const server = http
     .createServer((req, res) => {
+      if (req.url === "/metrics") {
+        res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+        res.end(renderPrometheusMetrics());
+        return;
+      }
       res.setHeader("Content-Type", "application/json");
       if (req.url === "/health") {
         res.end(JSON.stringify({
@@ -166,6 +266,7 @@ async function run() {
     clearTimeout(timer);
     clearTimeout(finalizeTimer);
     clearInterval(heartbeat);
+    clearInterval(walletTimer);
     stopCouncilMonitor?.();
     stopBondAudit?.();
     server.close();

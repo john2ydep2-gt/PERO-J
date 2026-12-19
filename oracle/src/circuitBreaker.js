@@ -34,4 +34,4 @@ class CircuitBreaker {
   }
 }
 
-module.exports = { CircuitBreaker };
+export { CircuitBreaker };

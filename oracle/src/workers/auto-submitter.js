@@ -1,6 +1,8 @@
 import { registry } from "../adapters/index.js";
 import { challengeWindowSeconds } from "../challenge-window.js";
 import { invokeMarketContract } from "../market-contract.js";
+import { evaluateConsensus } from "../consensus.js";
+import { inspectAndChallenge } from "./auto-challenge.js";
 
 /**
  * Query every adapter the registry maps to the market and require unanimous
@@ -17,12 +19,20 @@ export async function determineOutcome(market, adapters = registry) {
   if (outcomes.some((outcome) => typeof outcome !== "boolean")) {
     throw new Error(`adapter returned a non-boolean outcome for market ${market.id}`);
   }
-  if (new Set(outcomes).size !== 1) {
+  const defaultQuorum = outcomes.length === 1 ? 1 : 2;
+  const requiredQuorum = Number(process.env.ORACLE_CONSENSUS_QUORUM) || defaultQuorum;
+  const thresholdPct = Number(process.env.ORACLE_CONSENSUS_THRESHOLD_PCT) || 0.66;
+  const consensus = evaluateConsensus(
+    outcomes.map((outcome) => ({ outcome })),
+    requiredQuorum,
+    thresholdPct,
+  );
+  if (!consensus.agreed) {
     throw new Error(
-      `adapters disagree for market ${market.id}: ${outcomes.join(",")}`,
+      `adapters disagree for market ${market.id}: ${consensus.reason}`,
     );
   }
-  return outcomes[0];
+  return consensus.outcome;
 }
 
 /**
@@ -55,6 +65,10 @@ export async function submitExpiredMarket(db, market, deps = {}) {
   const submit = deps.submit ?? submitOutcomeOnChain;
   const canResolve = deps.canResolve ?? (async () => true);
 
+  if (deps.circuitBreaker?.isOpen()) {
+    return false;
+  }
+
   const claim = await db.query(
     "UPDATE markets SET status = 'submitting' WHERE id = $1 AND status = 'open' RETURNING id",
     [market.id],
@@ -65,11 +79,25 @@ export async function submitExpiredMarket(db, market, deps = {}) {
 
   try {
     const outcome = await determine(market);
+    if (deps.thirdPartySubmission) {
+      const challenge = await (deps.inspectChallenge ?? inspectAndChallenge)(
+        market,
+        deps.thirdPartySubmission,
+        { outcome },
+      );
+      if (challenge.action === "CHALLENGE") {
+        deps.circuitBreaker?.recordLoss();
+        throw new Error(
+          `third-party outcome disagrees with verified result: submitted=${challenge.submitted}`,
+        );
+      }
+    }
     // Re-checked here because fetching the outcome can take several seconds.
     if (!(await canResolve())) {
       throw new Error("automated resolution halted by bond escrow audit");
     }
     await submit(market.id, outcome);
+    deps.circuitBreaker?.recordSuccess();
     await db.query(
       "UPDATE markets SET status = 'submitted', challenge_deadline = NOW() + make_interval(secs => $2) WHERE id = $1",
       [market.id, challengeWindowSeconds()],

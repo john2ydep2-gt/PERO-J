@@ -16,7 +16,7 @@ scrape_configs:
   - job_name: oracle
     metrics_path: /metrics
     static_configs:
-      - targets: ["oracle:3002"]
+      - targets: ["oracle:8081"]
         labels:
           env: local
           component: oracle
