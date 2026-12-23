@@ -73,7 +73,8 @@ async function finalizeMarket(db, market, windowSeconds, finalize) {
  * One market's failure never blocks the others; it is retried next run.
  *
  * @param {{ query: Function }} db
- * @param {{ finalize?: Function, windowSeconds?: number }} [deps]
+ * @param {{ finalize?: Function, windowSeconds?: number, isStopping?: () => boolean }} [deps]
+ *   once `isStopping` returns true, no further market is started
  * @returns {Promise<{ finalized: number, failed: number }>}
  */
 export async function finalizeUncontestedMarkets(db, deps = {}) {
@@ -93,6 +94,9 @@ export async function finalizeUncontestedMarkets(db, deps = {}) {
   );
   const result = { finalized: 0, failed: 0 };
   for (const market of rows) {
+    if (deps.isStopping?.()) {
+      break;
+    }
     try {
       if (await finalizeMarket(db, market, windowSeconds, finalize)) {
         result.finalized++;

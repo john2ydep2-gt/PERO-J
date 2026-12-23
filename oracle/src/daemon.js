@@ -10,6 +10,11 @@ import {
   startBondEscrowAudit,
 } from "./workers/bond-escrow-audit.ts";
 import { challengeWindowSeconds } from "./challenge-window.js";
+import {
+  DEFAULT_GRACE_MS,
+  createHealthHandler,
+  createShutdown,
+} from "./lib/shutdown.js";
 import { finalizeUncontestedMarkets } from "./workers/auto-finalizer.js";
 import { submitExpiredMarket } from "./workers/auto-submitter.js";
 
@@ -17,6 +22,8 @@ const POLL_MS = Number(process.env.ORACLE_POLL_MS) || 15_000;
 const FINALIZE_POLL_MS = Number(process.env.ORACLE_FINALIZE_POLL_MS) || 60_000;
 const HEARTBEAT_MS = Number(process.env.ORACLE_HEARTBEAT_MS) || 60_000;
 const HEALTH_PORT = Number(process.env.ORACLE_HEALTH_PORT) || 9101;
+const SHUTDOWN_GRACE_MS =
+  Number(process.env.ORACLE_SHUTDOWN_GRACE_MS) || DEFAULT_GRACE_MS;
 
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
@@ -37,17 +44,22 @@ export const metrics = {
 
 /**
  * Scan for expired open markets and submit each one, stopping as soon as
- * `canResolve` reports that automated resolution is halted.
+ * `canResolve` reports that automated resolution is halted. Once `isStopping`
+ * returns true, the current market finishes and no further one is started.
  */
 export async function pollOnce(
   db = pool,
   submit = submitExpiredMarket,
   canResolve = async () => true,
+  isStopping = () => false,
 ) {
   const { rows } = await db.query(
     "SELECT id, slug, category, params FROM markets WHERE ends_at <= NOW() AND status = 'open' ORDER BY ends_at",
   );
   for (const market of rows) {
+    if (isStopping()) {
+      break;
+    }
     if (!(await canResolve())) {
       metrics.resolutionHalts++;
       console.error("[oracle] automated resolution halted by bond escrow audit");
@@ -70,8 +82,9 @@ export async function pollOnce(
 export async function finalizeOnce(
   db = pool,
   finalizeAll = finalizeUncontestedMarkets,
+  isStopping = () => false,
 ) {
-  const { finalized, failed } = await finalizeAll(db);
+  const { finalized, failed } = await finalizeAll(db, { isStopping });
   metrics.marketsFinalized += finalized;
   metrics.finalizeErrors += failed;
   metrics.lastFinalizeAt = Date.now();
@@ -82,6 +95,9 @@ async function run() {
   let stopping = false;
   let timer;
   let finalizeTimer;
+  let pollPromise;
+  let finalizePromise;
+  const isStopping = () => stopping;
 
   const councilConfig = getCouncilInactivityConfig();
   const stopCouncilMonitor = councilConfig
@@ -105,16 +121,16 @@ async function run() {
   }
 
   const loop = async () => {
-    try {
-      await pollOnce(
-        pool,
-        submitExpiredMarket,
-        guard ? () => guard.isResolutionAllowed() : undefined,
-      );
-    } catch (err) {
+    pollPromise = pollOnce(
+      pool,
+      submitExpiredMarket,
+      guard ? () => guard.isResolutionAllowed() : undefined,
+      isStopping,
+    ).catch((err) => {
       metrics.pollErrors++;
       console.error("[oracle] poll failed:", err.message);
-    }
+    });
+    await pollPromise;
     if (!stopping) {
       timer = setTimeout(loop, POLL_MS);
     }
@@ -122,12 +138,11 @@ async function run() {
 
   // Separate loop so slow data providers cannot delay finalization.
   const finalizeLoop = async () => {
-    try {
-      await finalizeOnce();
-    } catch (err) {
+    finalizePromise = finalizeOnce(pool, undefined, isStopping).catch((err) => {
       metrics.finalizeErrors++;
       console.error("[oracle] finalize poll failed:", err.message);
-    }
+    });
+    await finalizePromise;
     if (!stopping) {
       finalizeTimer = setTimeout(finalizeLoop, FINALIZE_POLL_MS);
     }
@@ -142,36 +157,28 @@ async function run() {
   );
 
   const server = http
-    .createServer((req, res) => {
-      res.setHeader("Content-Type", "application/json");
-      if (req.url === "/health") {
-        res.end(JSON.stringify({
-            status: "ok",
-            ...metrics,
-            bondEscrow: guard?.status ?? null,
-          }));
-      } else {
-        res.statusCode = 404;
-        res.end("{}");
-      }
-    })
+    .createServer(
+      createHealthHandler({
+        isStopping,
+        details: () => ({ ...metrics, bondEscrow: guard?.status ?? null }),
+      }),
+    )
     .listen(HEALTH_PORT);
 
-  const shutdown = async (signal) => {
-    if (stopping) {
-      return;
-    }
-    stopping = true;
-    console.log(`[oracle] ${signal} received, shutting down`);
-    clearTimeout(timer);
-    clearTimeout(finalizeTimer);
-    clearInterval(heartbeat);
-    stopCouncilMonitor?.();
-    stopBondAudit?.();
-    server.close();
-    await pool.end();
-    process.exit(0);
-  };
+  const shutdown = createShutdown({
+    stop: () => {
+      stopping = true;
+      clearTimeout(timer);
+      clearTimeout(finalizeTimer);
+      clearInterval(heartbeat);
+      stopCouncilMonitor?.();
+      stopBondAudit?.();
+    },
+    inFlight: () => [pollPromise, finalizePromise],
+    server,
+    pool,
+    graceMs: SHUTDOWN_GRACE_MS,
+  });
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
