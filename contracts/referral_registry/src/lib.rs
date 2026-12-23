@@ -1,4 +1,5 @@
 #![no_std]
+mod cooldown;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, vec, Address, Env,
     IntoVal, Symbol,
@@ -40,6 +41,7 @@ pub enum DataKey {
     BalanceToken,
     MinBalance,
     Cooldown,
+    LastRegLedger(Address),
     Registration(Address),
     Points(Address),
 }
@@ -99,6 +101,14 @@ impl ReferralRegistry {
         if bal <= 0 || bal < min {
             panic_with_error!(&env, Error::InsufficientBalance);
         }
+        let current_ledger = env.ledger().sequence();
+        let last_key = DataKey::LastRegLedger(user.clone());
+        if let Some(last_ledger) = env.storage().persistent().get::<_, u32>(&last_key) {
+            if !cooldown::check_registration_cooldown(last_ledger, current_ledger) {
+                panic_with_error!(&env, Error::CooldownActive);
+            }
+        }
+        env.storage().persistent().set(&last_key, &current_ledger);
         env.storage().persistent().set(
             &key,
             &Registration {
@@ -160,6 +170,22 @@ impl ReferralRegistry {
                 WELCOME_TOKENS.into_val(&env),
             ],
         );
+
+        if let Some(referrer) = r.referrer {
+            let r_pk = DataKey::Points(referrer.clone());
+            let r_pts: u32 = env.storage().persistent().get(&r_pk).unwrap_or(0);
+            env.storage().persistent().set(&r_pk, &(r_pts + WELCOME_POINTS));
+            env.invoke_contract::<()>(
+                &token,
+                &Symbol::new(&env, "mint"),
+                vec![
+                    &env,
+                    env.current_contract_address().to_val(),
+                    referrer.to_val(),
+                    WELCOME_TOKENS.into_val(&env),
+                ],
+            );
+        }
     }
 
     pub fn get_registration(env: Env, user: Address) -> Option<Registration> {

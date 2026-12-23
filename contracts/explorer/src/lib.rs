@@ -586,7 +586,12 @@ impl ExplorerContract {
 
         env.storage().persistent().set(&DataKey::EventLog(seq), &event);
         env.storage().persistent().extend_ttl(&DataKey::EventLog(seq), EVENT_TTL_MIN, EVENT_TTL_MAX);
-        env.storage().instance().set(&DataKey::EventSeq, &(seq + 1));
+        env.storage().persistent().set(&DataKey::EventSeq, &(seq + 1));
+        env.storage().persistent().extend_ttl(
+            &DataKey::EventSeq,
+            EVENTSEQ_TTL_THRESHOLD,
+            EVENTSEQ_TTL_BUMP,
+        );
         Self::bump_ttl(&env);
     }
 

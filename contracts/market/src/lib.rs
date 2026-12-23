@@ -438,8 +438,6 @@ impl MarketContract {
         }
     }
 
-    pub fn submit_outcome(env: Env, admin: Address, yes: bool) {
-
     pub fn submit_outcome(env: Env, admin: Address, yes: bool, bond: i128) {
         require_not_paused(&env);
         require_admin(&env, &admin);
@@ -473,7 +471,7 @@ impl MarketContract {
         let council_deadline = env.ledger().timestamp() + COUNCIL_WINDOW_SECS;
         env.storage().persistent().set(
             &DataKey::Dispute,
-            &DisputeRecord { challenger, bond: 0, council_deadline },
+            &DisputeRecord { challenger, bond, council_deadline },
         );
     }
 
