@@ -287,6 +287,7 @@ const migrations = [
         alerted    BOOLEAN NOT NULL DEFAULT FALSE,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+    `,
   },
   {
     id: 16,
@@ -392,6 +393,15 @@ export const db = {
       }
       client.release();
     }
+  },
+
+  /**
+   * Check out a dedicated client, for callers that need a transaction.
+   * The caller must release() it.
+   * @returns {Promise<import('pg').PoolClient>}
+   */
+  connect() {
+    return pool.connect();
   },
 
   /**
