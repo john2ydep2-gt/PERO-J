@@ -1,4 +1,4 @@
-import { xdr, StrKey } from "@stellar/stellar-sdk";
+import { Address, xdr } from "@stellar/stellar-sdk";
 import { scValToJs } from "./scval.js";
 
 // Used by: planned explorer transaction authorization-chain display.
@@ -6,32 +6,74 @@ import { scValToJs } from "./scval.js";
 // for surfacing InvokeHostFunctionOp auth[] signer and invocation details.
 
 /**
- * Extract and decode the ContractAuth (SorobanAuthorizationEntry) array
- * from an InvokeHostFunctionOp XDR base64 string or xdr.Operation object.
+ * Extract and decode the ContractAuth (SorobanAuthorizationEntry) entries of
+ * every InvokeHostFunctionOp in the input.
  *
- * @param {string|xdr.Operation} input - base64 XDR envelope/operation or parsed object
- * @returns {Array<{signer: string|null, nonce: BigInt|null, rootInvocation: object}>}
+ * @param {string|object} input - base64 XDR TransactionEnvelope (v0, v1 or
+ *   fee-bump) or Operation, or a parsed Operation or InvokeHostFunctionOp
+ * @returns {Array<{operationIndex: number, signer: string|null, nonce: BigInt|null, rootInvocation: object}>}
+ *   empty when no operation invokes a host function
+ * @throws if a string is neither a TransactionEnvelope nor an Operation
  */
 export function extractContractAuth(input) {
-  let op;
+  return invokeOps(input).flatMap(({ op, operationIndex }) =>
+    (op.auth ?? []).map((entry) => ({
+      operationIndex,
+      ...decodeAuthEntry(entry),
+    })),
+  );
+}
+
+/** List the InvokeHostFunctionOps in `input` with their operation positions. */
+function invokeOps(input) {
+  let operations;
 
   if (typeof input === "string") {
-    // Accept a full TransactionEnvelope or a bare Operation in base64
+    let envelope;
     try {
-      const envelope = xdr.TransactionEnvelope.fromXDR(input, "base64");
-      const tx = envelope.value().tx ? envelope.value().tx() : envelope.value();
-      op = tx.operations()[0].body().invokeHostFunctionOp();
+      envelope = xdr.TransactionEnvelope.fromXDR(input, "base64");
     } catch {
-      op = xdr.Operation.fromXDR(input, "base64").body().invokeHostFunctionOp();
+      operations = [xdr.Operation.fromXDR(input, "base64")];
     }
+    if (envelope) operations = envelopeTransaction(envelope).operations;
+  } else if (input.body) {
+    operations = [input];
   } else {
     // Already a parsed InvokeHostFunctionOp
-    op = input;
+    return [{ op: input, operationIndex: 0 }];
   }
 
-  const authEntries = op.auth() ?? [];
+  return operations.flatMap((operation, operationIndex) =>
+    operation.body.type === "invokeHostFunction"
+      ? [{ op: operation.body.invokeHostFunctionOp, operationIndex }]
+      : [],
+  );
+}
 
-  return authEntries.map(decodeAuthEntry);
+/** The transaction that carries the operations, unwrapping a fee bump. */
+function envelopeTransaction(envelope) {
+  switch (envelope.type) {
+    case "envelopeTypeTxFeeBump":
+      return envelope.feeBump.tx.innerTx.v1.tx;
+    case "envelopeTypeTxV0":
+      return envelope.v0.tx;
+    default:
+      return envelope.v1.tx;
+  }
+}
+
+/** The address credentials of an entry, or null for source-account ones. */
+function addressCredentials(credentials) {
+  switch (credentials.type) {
+    case "sorobanCredentialsAddress":
+      return credentials.address;
+    case "sorobanCredentialsAddressV2":
+      return credentials.addressV2;
+    case "sorobanCredentialsAddressWithDelegates":
+      return credentials.addressWithDelegates.addressCredentials;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -41,30 +83,14 @@ export function extractContractAuth(input) {
  * @returns {{ signer: string|null, nonce: BigInt|null, rootInvocation: object }}
  */
 function decodeAuthEntry(entry) {
-  const credentials = entry.credentials();
-  const credType = credentials.switch().name;
-
-  let signer = null;
-  let nonce = null;
-
-  if (credType === "sorobanCredentialsAddress") {
-    const addrCreds = credentials.address();
-    const addr = addrCreds.address();
-    const addrType = addr.switch().name;
-
-    if (addrType === "scAddressTypeAccount") {
-      signer = StrKey.encodeEd25519PublicKey(addr.accountId().ed25519());
-    } else if (addrType === "scAddressTypeContract") {
-      signer = StrKey.encodeContract(addr.contractId());
-    }
-
-    nonce = BigInt(addrCreds.nonce().toString());
-  }
   // sorobanCredentialsSourceAccount has no signer/nonce fields
+  const creds = addressCredentials(entry.credentials);
 
-  const rootInvocation = decodeInvocation(entry.rootInvocation());
-
-  return { signer, nonce, rootInvocation };
+  return {
+    signer: creds ? Address.fromScAddress(creds.address).toString() : null,
+    nonce: creds ? BigInt(creds.nonce) : null,
+    rootInvocation: decodeInvocation(entry.rootInvocation),
+  };
 }
 
 /**
@@ -74,37 +100,25 @@ function decodeAuthEntry(entry) {
  * @returns {{ function: object, subInvocations: object[] }}
  */
 function decodeInvocation(invocation) {
-  const fn = invocation.function();
-  const fnType = fn.switch().name;
-
+  const fn = invocation.function;
   let decodedFn;
 
-  if (fnType === "sorobanAuthorizedFunctionTypeContractFn") {
-    const contractFn = fn.contractFn();
-    const contractAddress = contractFn.contractAddress();
-    const addrType = contractAddress.switch().name;
-
-    let contractId;
-    if (addrType === "scAddressTypeContract") {
-      contractId = StrKey.encodeContract(contractAddress.contractId());
-    } else {
-      contractId = contractAddress.toString();
-    }
-
+  if (fn.type === "sorobanAuthorizedFunctionTypeContractFn") {
+    const { contractAddress, functionName, args } = fn.contractFn;
     decodedFn = {
       type: "contractFn",
-      contractId,
-      functionName: contractFn.functionName().toString(),
-      args: (contractFn.args() ?? []).map(scValToJs),
+      contractId: Address.fromScAddress(contractAddress).toString(),
+      functionName: functionName.toString(),
+      args: (args ?? []).map(scValToJs),
     };
-  } else if (fnType === "sorobanAuthorizedFunctionTypeCreateContractHostFn") {
+  } else if (fn.type.startsWith("sorobanAuthorizedFunctionTypeCreateContract")) {
     decodedFn = { type: "createContract" };
   } else {
-    decodedFn = { type: fnType };
+    decodedFn = { type: fn.type };
   }
 
   return {
     function: decodedFn,
-    subInvocations: (invocation.subInvocations() ?? []).map(decodeInvocation),
+    subInvocations: (invocation.subInvocations ?? []).map(decodeInvocation),
   };
 }

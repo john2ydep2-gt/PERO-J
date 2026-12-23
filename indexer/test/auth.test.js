@@ -11,6 +11,16 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import {
+  Account,
+  Address,
+  Keypair,
+  Networks,
+  Operation,
+  TransactionBuilder,
+  nativeToScVal,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { extractContractAuth } from "../src/auth.js";
 
 // ── fixtures ──────────────────────────────────────────────────────────────────
@@ -142,5 +152,111 @@ describe("extractContractAuth() — return shape guarantees", () => {
       extractContractAuth(SOURCE_ACCOUNT_ENVELOPE);
       extractContractAuth(SOURCE_ACCOUNT_ENVELOPE);
     });
+  });
+});
+
+// ── fee-bump and multi-operation envelopes ───────────────────────────────────
+
+const signerKey = Keypair.random();
+
+function authEntry(functionName, nonce) {
+  const credentials =
+    nonce === undefined
+      ? xdr.SorobanCredentials.sorobanCredentialsSourceAccount()
+      : xdr.SorobanCredentials.sorobanCredentialsAddress(
+          new xdr.SorobanAddressCredentials({
+            address: new Address(signerKey.publicKey()).toScAddress(),
+            nonce: BigInt(nonce),
+            signatureExpirationLedger: 100,
+            signature: xdr.ScVal.scvVoid(),
+          }),
+        );
+  return new xdr.SorobanAuthorizationEntry({
+    credentials,
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function:
+        xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: new Address(CONTRACT_ID).toScAddress(),
+            functionName,
+            args: [nativeToScVal(100n, { type: "i128" })],
+          }),
+        ),
+      subInvocations: [],
+    }),
+  });
+}
+
+const invokeOp = (functionName, nonce) =>
+  Operation.invokeContractFunction({
+    contract: CONTRACT_ID,
+    function: functionName,
+    args: [],
+    auth: [authEntry(functionName, nonce)],
+  });
+
+const manageData = () => Operation.manageData({ name: "k", value: "v" });
+
+function buildTransaction(...operations) {
+  const builder = new TransactionBuilder(
+    new Account(signerKey.publicKey(), "1"),
+    { fee: "100", networkPassphrase: Networks.TESTNET },
+  );
+  operations.forEach((op) => builder.addOperation(op));
+  const tx = builder.setTimeout(0).build();
+  tx.sign(signerKey);
+  return tx;
+}
+
+const summary = (entries) =>
+  entries.map((e) => [
+    e.operationIndex,
+    e.rootInvocation.function.functionName,
+    e.nonce,
+  ]);
+
+describe("extractContractAuth() — multi-operation transactions", () => {
+  it("collects auth from every invoke op, wherever it sits", () => {
+    const tx = buildTransaction(
+      manageData(),
+      invokeOp("mint", 7),
+      manageData(),
+      invokeOp("transfer"),
+    );
+    const entries = extractContractAuth(tx.toXDR());
+
+    assert.deepEqual(summary(entries), [
+      [1, "mint", 7n],
+      [3, "transfer", null],
+    ]);
+    assert.equal(entries[0].signer, signerKey.publicKey());
+    assert.deepEqual(entries[0].rootInvocation.function.args, [100n]);
+  });
+
+  it("returns an empty array when no op invokes a host function", () => {
+    assert.deepEqual(
+      extractContractAuth(buildTransaction(manageData()).toXDR()),
+      [],
+    );
+  });
+
+  it("throws on input that is not XDR", () => {
+    assert.throws(() => extractContractAuth("not xdr"));
+  });
+});
+
+describe("extractContractAuth() — fee-bump envelopes", () => {
+  it("decodes the auth of the wrapped transaction", () => {
+    const inner = buildTransaction(manageData(), invokeOp("mint", 9));
+    const feeBump = TransactionBuilder.buildFeeBumpTransaction(
+      Keypair.random(),
+      "200",
+      inner,
+      Networks.TESTNET,
+    );
+
+    assert.deepEqual(summary(extractContractAuth(feeBump.toXDR())), [
+      [1, "mint", 9n],
+    ]);
   });
 });

@@ -1,4 +1,4 @@
-import { StrKey } from "@stellar/stellar-sdk";
+import { Address } from "@stellar/stellar-sdk";
 
 /**
  * Convert any ScVal XDR object to a native JavaScript value.
@@ -12,106 +12,97 @@ export function scValToJs(val) {
     return null;
   }
 
-  const type = val.switch().name;
+  const type = val.type;
 
   switch (type) {
     case "scvBool":
-      return val.b();
+      return val.b;
 
     case "scvVoid":
       return null;
 
     case "scvError":
-      return { error: val.error().toString() };
+      return { error: val.error.type };
 
     case "scvU32":
-      return val.u32();
+      return val.u32;
 
     case "scvI32":
-      return val.i32();
+      return val.i32;
 
     case "scvU64":
-      return BigInt(val.u64().toString());
+      return BigInt(val.u64);
 
     case "scvI64":
-      return BigInt(val.i64().toString());
+      return BigInt(val.i64);
 
     case "scvTimepoint":
-      return BigInt(val.timepoint().toString());
+      return BigInt(val.timepoint);
 
     case "scvDuration":
-      return BigInt(val.duration().toString());
+      return BigInt(val.duration);
 
     case "scvU128": {
-      const u = val.u128();
-      const hiB = BigInt.asUintN(64, BigInt(u.hi().toString()));
-      const loB = BigInt.asUintN(64, BigInt(u.lo().toString()));
+      const u = val.u128;
+      const hiB = BigInt.asUintN(64, BigInt(u.hi));
+      const loB = BigInt.asUintN(64, BigInt(u.lo));
       return BigInt.asUintN(128, (hiB << 64n) | loB);
     }
 
     case "scvI128": {
-      const i = val.i128();
-      const hiB = BigInt(i.hi().toString());
-      const loB = BigInt.asUintN(64, BigInt(i.lo().toString()));
+      const i = val.i128;
+      const hiB = BigInt(i.hi);
+      const loB = BigInt.asUintN(64, BigInt(i.lo));
       return BigInt.asIntN(128, (hiB << 64n) | loB);
     }
 
     case "scvU256": {
-      const u = val.u256();
-      const hiHiB = BigInt.asUintN(64, BigInt(u.hiHi().toString()));
-      const hiLoB = BigInt.asUintN(64, BigInt(u.hiLo().toString()));
-      const loHiB = BigInt.asUintN(64, BigInt(u.loHi().toString()));
-      const loLoB = BigInt.asUintN(64, BigInt(u.loLo().toString()));
+      const u = val.u256;
+      const hiHiB = BigInt.asUintN(64, BigInt(u.hiHi));
+      const hiLoB = BigInt.asUintN(64, BigInt(u.hiLo));
+      const loHiB = BigInt.asUintN(64, BigInt(u.loHi));
+      const loLoB = BigInt.asUintN(64, BigInt(u.loLo));
       return BigInt.asUintN(256, (hiHiB << 192n) | (hiLoB << 128n) | (loHiB << 64n) | loLoB);
     }
 
     case "scvI256": {
-      const i = val.i256();
-      const hiHiB = BigInt(i.hiHi().toString());
-      const hiLoB = BigInt.asUintN(64, BigInt(i.hiLo().toString()));
-      const loHiB = BigInt.asUintN(64, BigInt(i.loHi().toString()));
-      const loLoB = BigInt.asUintN(64, BigInt(i.loLo().toString()));
+      const i = val.i256;
+      const hiHiB = BigInt(i.hiHi);
+      const hiLoB = BigInt.asUintN(64, BigInt(i.hiLo));
+      const loHiB = BigInt.asUintN(64, BigInt(i.loHi));
+      const loLoB = BigInt.asUintN(64, BigInt(i.loLo));
       return BigInt.asIntN(256, (hiHiB << 192n) | (hiLoB << 128n) | (loHiB << 64n) | loLoB);
     }
 
     case "scvBytes":
-      return Buffer.from(val.bytes()).toString("hex");
+      return Buffer.from(val.bytes.value).toString("hex");
 
     case "scvString":
-      return val.str().toString();
+      return val.str.toString();
 
     case "scvSymbol":
-      return val.sym().toString();
+      return val.sym.toString();
 
     case "scvVec":
-      return (val.vec() ?? []).map(scValToJs);
+      return (val.vec ?? []).map(scValToJs);
 
     case "scvMap": {
       const obj = {};
-      for (const entry of val.map() ?? []) {
-        const k = scValToJs(entry.key());
-        obj[String(k)] = scValToJs(entry.val());
+      for (const entry of val.map ?? []) {
+        const k = scValToJs(entry.key);
+        obj[String(k)] = scValToJs(entry.val);
       }
       return obj;
     }
 
-    case "scvAddress": {
-      const addr = val.address();
-      const addrType = addr.switch().name;
-      if (addrType === "scAddressTypeAccount") {
-        return StrKey.encodeEd25519PublicKey(addr.accountId().ed25519());
-      }
-      if (addrType === "scAddressTypeContract") {
-        return StrKey.encodeContract(addr.contractId());
-      }
-      return addr.toString();
-    }
+    case "scvAddress":
+      return Address.fromScAddress(val.address).toString();
 
     case "scvLedgerKeyContractInstance":
       return "";
 
     case "scvLedgerKeyNonce":
-      return `<nonce:${BigInt(val.nonceKey().nonce().toString())}>`;
+      return `<nonce:${BigInt(val.nonceKey.nonce)}>`;
 
     case "scvContractInstance":
       return "";
