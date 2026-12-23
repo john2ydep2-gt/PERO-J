@@ -6,6 +6,9 @@ use soroban_sdk::{
 
 const WELCOME_POINTS: u32 = 5;
 const WELCOME_TOKENS: i128 = 10_000_000; // 1 IPREDICT (7 decimals)
+const DAY_IN_LEDGERS: u32 = 17_280;
+const TTL_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
+const TTL_EXTEND_TO: u32 = 90 * DAY_IN_LEDGERS;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -108,6 +111,12 @@ impl ReferralRegistry {
                 claimed: false,
             },
         );
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        env.storage()
+            .instance()
+            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
     }
 
     /// Called by the market contract when `user` places their first bet.

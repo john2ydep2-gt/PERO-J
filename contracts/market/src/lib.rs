@@ -1,7 +1,8 @@
 #![no_std]
+mod events;
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error, vec, Address, Env,
-    IntoVal, String, Symbol,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, vec,
+    Address, Env, IntoVal, String, Symbol,
 };
 
 #[contracterror]
@@ -22,7 +23,14 @@ pub enum Error {
     TitleTooLong = 12,
     DescriptionTooLong = 13,
     InvalidUrl = 14,
+    ChallengeWindowActive = 15,
+    AlreadyClaimed = 16,
+    NothingToClaim = 17,
 }
+
+const DAY_IN_LEDGERS: u32 = 17_280;
+const TTL_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
+const TTL_EXTEND_TO: u32 = 90 * DAY_IN_LEDGERS;
 
 /// Default council dispute resolution window in seconds (72 hours).
 pub const COUNCIL_WINDOW_SECS: u64 = 72 * 60 * 60;
@@ -118,6 +126,23 @@ pub enum DataKey {
     BettorCount,
     Bettor(u32),
     Dispute,
+    YesBet(Address),
+    NoBet(Address),
+    Claimed(Address),
+    ResolutionLedger,
+    Finalized,
+}
+
+fn extend_persistent_ttl(env: &Env, key: &DataKey) {
+    env.storage()
+        .persistent()
+        .extend_ttl(key, TTL_THRESHOLD, TTL_EXTEND_TO);
+}
+
+fn extend_instance_ttl(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
 #[contract]
@@ -392,6 +417,16 @@ impl MarketContract {
         transfer_to_escrow(&env, &bettor, amount);
         if yes { m.yes_pool += amount } else { m.no_pool += amount }
         env.storage().persistent().set(&DataKey::Market, &m);
+        extend_persistent_ttl(&env, &DataKey::Market);
+
+        let bet_key = if yes {
+            DataKey::YesBet(bettor.clone())
+        } else {
+            DataKey::NoBet(bettor.clone())
+        };
+        let prev_bet: i128 = env.storage().persistent().get(&bet_key).unwrap_or(0);
+        env.storage().persistent().set(&bet_key, &(prev_bet + amount));
+        extend_persistent_ttl(&env, &bet_key);
 
         let first = !env.storage().persistent().has(&DataKey::HasBet(bettor.clone()));
         if first {
@@ -454,6 +489,12 @@ impl MarketContract {
         transfer_to_escrow(&env, &admin, bond);
         m.status = if yes { MarketStatus::ResolvedYes } else { MarketStatus::ResolvedNo };
         env.storage().persistent().set(&DataKey::Market, &m);
+        env.storage()
+            .persistent()
+            .set(&DataKey::ResolutionLedger, &env.ledger().sequence());
+        extend_persistent_ttl(&env, &DataKey::Market);
+        extend_persistent_ttl(&env, &DataKey::ResolutionLedger);
+        extend_instance_ttl(&env);
     }
 
     pub fn challenge_outcome(env: Env, challenger: Address, bond: i128) {
@@ -464,6 +505,16 @@ impl MarketContract {
             panic_with_error!(&env, Error::InvalidState);
         }
         let config = load_oracle_config(&env);
+        if let Some(res_ledger) = env
+            .storage()
+            .persistent()
+            .get::<_, u32>(&DataKey::ResolutionLedger)
+        {
+            if env.ledger().sequence() > res_ledger.saturating_add(config.challenge_window_ledgers)
+            {
+                panic_with_error!(&env, Error::InvalidState);
+            }
+        }
         if bond < required_bond(m.yes_pool + m.no_pool, config.disputer_bond) {
             panic_with_error!(&env, Error::InsufficientBond);
         }
@@ -473,8 +524,129 @@ impl MarketContract {
         let council_deadline = env.ledger().timestamp() + COUNCIL_WINDOW_SECS;
         env.storage().persistent().set(
             &DataKey::Dispute,
-            &DisputeRecord { challenger, bond: 0, council_deadline },
+            &DisputeRecord { challenger, bond, council_deadline },
         );
+        extend_persistent_ttl(&env, &DataKey::Market);
+        extend_persistent_ttl(&env, &DataKey::Dispute);
+    }
+
+    /// Finalizes a resolved market once `challenge_window_ledgers` has elapsed.
+    pub fn finalize_outcome(env: Env) -> MarketStatus {
+        require_not_paused(&env);
+        let m = load_market(&env);
+        if m.status != MarketStatus::ResolvedYes && m.status != MarketStatus::ResolvedNo {
+            panic_with_error!(&env, Error::InvalidState);
+        }
+        let config = load_oracle_config(&env);
+        let res_ledger: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ResolutionLedger)
+            .unwrap_or(0);
+        if env.ledger().sequence() <= res_ledger.saturating_add(config.challenge_window_ledgers) {
+            panic_with_error!(&env, Error::ChallengeWindowActive);
+        }
+        env.storage().persistent().set(&DataKey::Finalized, &true);
+        extend_persistent_ttl(&env, &DataKey::Finalized);
+        extend_instance_ttl(&env);
+        env.events().publish(
+            (symbol_short!("finalized"),),
+            events::OutcomeFinalizedEvent {
+                outcome_yes: m.status == MarketStatus::ResolvedYes,
+                ledger: env.ledger().sequence(),
+            },
+        );
+        m.status
+    }
+
+    /// Claim winning payout for a finalized resolved market.
+    pub fn claim_payout(env: Env, bettor: Address) -> i128 {
+        require_not_paused(&env);
+        bettor.require_auth();
+        let m = load_market(&env);
+        if m.status != MarketStatus::ResolvedYes && m.status != MarketStatus::ResolvedNo {
+            panic_with_error!(&env, Error::InvalidState);
+        }
+        let claimed_key = DataKey::Claimed(bettor.clone());
+        if env.storage().persistent().get(&claimed_key).unwrap_or(false) {
+            panic_with_error!(&env, Error::AlreadyClaimed);
+        }
+        let (stake_key, winning_pool, total_pool) = if m.status == MarketStatus::ResolvedYes {
+            (DataKey::YesBet(bettor.clone()), m.yes_pool, m.yes_pool + m.no_pool)
+        } else {
+            (DataKey::NoBet(bettor.clone()), m.no_pool, m.yes_pool + m.no_pool)
+        };
+        let stake: i128 = env.storage().persistent().get(&stake_key).unwrap_or(0);
+        if stake <= 0 || winning_pool <= 0 {
+            panic_with_error!(&env, Error::NothingToClaim);
+        }
+        let payout = stake * total_pool / winning_pool;
+        env.storage().persistent().set(&claimed_key, &true);
+        extend_persistent_ttl(&env, &claimed_key);
+
+        let token: Address = env.storage().instance().get(&DataKey::Token).unwrap();
+        env.invoke_contract::<()>(
+            &token,
+            &Symbol::new(&env, "transfer"),
+            vec![
+                &env,
+                env.current_contract_address().to_val(),
+                bettor.to_val(),
+                payout.into_val(&env),
+            ],
+        );
+        env.events().publish(
+            (symbol_short!("payout"), bettor.clone()),
+            events::PayoutClaimedEvent { bettor, amount: payout },
+        );
+        payout
+    }
+
+    /// Claim full refund for a cancelled market.
+    pub fn claim_refund(env: Env, bettor: Address) -> i128 {
+        require_not_paused(&env);
+        bettor.require_auth();
+        let m = load_market(&env);
+        if m.status != MarketStatus::Cancelled {
+            panic_with_error!(&env, Error::InvalidState);
+        }
+        let claimed_key = DataKey::Claimed(bettor.clone());
+        if env.storage().persistent().get(&claimed_key).unwrap_or(false) {
+            panic_with_error!(&env, Error::AlreadyClaimed);
+        }
+        let yes_stake: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::YesBet(bettor.clone()))
+            .unwrap_or(0);
+        let no_stake: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::NoBet(bettor.clone()))
+            .unwrap_or(0);
+        let refund = yes_stake + no_stake;
+        if refund <= 0 {
+            panic_with_error!(&env, Error::NothingToClaim);
+        }
+        env.storage().persistent().set(&claimed_key, &true);
+        extend_persistent_ttl(&env, &claimed_key);
+
+        let token: Address = env.storage().instance().get(&DataKey::Token).unwrap();
+        env.invoke_contract::<()>(
+            &token,
+            &Symbol::new(&env, "transfer"),
+            vec![
+                &env,
+                env.current_contract_address().to_val(),
+                bettor.to_val(),
+                refund.into_val(&env),
+            ],
+        );
+        env.events().publish(
+            (symbol_short!("refund"), bettor.clone()),
+            events::RefundClaimedEvent { bettor, amount: refund },
+        );
+        refund
     }
 
     /// Permissionless escape hatch executable strictly after `council_deadline`.
