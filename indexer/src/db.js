@@ -312,6 +312,14 @@ const migrations = [
 
     `,
   },
+  {
+    id: 18,
+    name: "add_markets_open_id_index",
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_markets_open_id
+        ON markets(id) WHERE status = 'open';
+    `,
+  },
 ];
 
 process.on("unhandledRejection", async (err) => {
