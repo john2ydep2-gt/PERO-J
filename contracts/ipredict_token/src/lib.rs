@@ -92,9 +92,15 @@ impl IPredictToken {
         if amount <= 0 {
             panic_with_error!(&env, Error::InvalidAmount);
         }
-        set_balance(&env, &to, balance_of(&env, &to) + amount);
+        let new_bal = balance_of(&env, &to)
+            .checked_add(amount)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::InvalidAmount));
+        set_balance(&env, &to, new_bal);
         let supply: i128 = env.storage().instance().get(&DataKey::TotalSupply).unwrap_or(0);
-        env.storage().instance().set(&DataKey::TotalSupply, &(supply + amount));
+        let new_supply = supply
+            .checked_add(amount)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::InvalidAmount));
+        env.storage().instance().set(&DataKey::TotalSupply, &new_supply);
     }
 
     pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
@@ -106,8 +112,14 @@ impl IPredictToken {
         if bal < amount {
             panic_with_error!(&env, Error::InsufficientBalance);
         }
-        set_balance(&env, &from, bal - amount);
-        set_balance(&env, &to, balance_of(&env, &to) + amount);
+        let new_from = bal
+            .checked_sub(amount)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::InsufficientBalance));
+        let new_to = balance_of(&env, &to)
+            .checked_add(amount)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::InvalidAmount));
+        set_balance(&env, &from, new_from);
+        set_balance(&env, &to, new_to);
     }
 
     pub fn balance(env: Env, id: Address) -> i128 {

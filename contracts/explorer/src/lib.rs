@@ -474,6 +474,9 @@ impl ExplorerContract {
         meta:        ContractMeta,
     ) {
         caller.require_auth();
+        if meta.registered_by != caller {
+            panic_with_error!(&env, Error::Unauthorized);
+        }
         Self::validate_meta(&env, &meta);
         let key = DataKey::Contract(contract_id.clone());
         if env.storage().persistent().has(&key) {
@@ -506,6 +509,9 @@ impl ExplorerContract {
         meta:        ContractMeta,
     ) {
         caller.require_auth();
+        if meta.registered_by != caller {
+            panic_with_error!(&env, Error::Unauthorized);
+        }
         Self::validate_meta(&env, &meta);
         let key = DataKey::Contract(contract_id.clone());
         let existing: ContractMeta = env.storage().persistent()
@@ -586,7 +592,8 @@ impl ExplorerContract {
 
         env.storage().persistent().set(&DataKey::EventLog(seq), &event);
         env.storage().persistent().extend_ttl(&DataKey::EventLog(seq), EVENT_TTL_MIN, EVENT_TTL_MAX);
-        env.storage().instance().set(&DataKey::EventSeq, &(seq + 1));
+        let next_seq = seq.checked_add(1).unwrap_or_else(|| panic_with_error!(&env, Error::LimitExceeded));
+        env.storage().instance().set(&DataKey::EventSeq, &next_seq);
         Self::bump_ttl(&env);
     }
 
