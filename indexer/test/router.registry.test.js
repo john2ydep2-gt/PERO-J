@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { dispatchContractEvent, registerEventHandler } from "../src/router/registry.js";
+import { renderMetrics, resetMetrics } from "../src/metrics.js";
 import { parseBackfillArgs } from "../src/backfill.js";
 
 describe("contract event registry", () => {
@@ -20,6 +21,7 @@ describe("contract event registry", () => {
   });
 
   it("warns with structured details before generic handling of unregistered events", async () => {
+    resetMetrics();
     const warnings = [];
     const event = {
       contractId: "unregistered-contract",
@@ -42,6 +44,10 @@ describe("contract event registry", () => {
       txHash: "tx-42",
       fallback: "decode-and-persist",
     }]);
+    assert.match(
+      renderMetrics(),
+      /indexer_unknown_events_total\{topic="oracle_submission"\} 1/,
+    );
   });
 });
 

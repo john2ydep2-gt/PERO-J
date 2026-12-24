@@ -1,9 +1,10 @@
 import dotenv from "dotenv";
-import { SorobanRpc } from "@stellar/stellar-sdk";
+import { rpc as SorobanRpc } from "@stellar/stellar-sdk";
 import { db } from "./db.js";
 import { registerFixtures } from "./registerFixtures.js";
 import { validateNetwork } from "./validateNetwork.js";
 import { indexLedger } from "./index.js";
+import { registerAllHandlers } from "./handlers/index.js";
 
 dotenv.config();
 
@@ -58,6 +59,7 @@ export async function runBackfill({ fromLedger, toLedger, rpcClient, database = 
   const client = rpcClient ?? new SorobanRpc.Server(RPC_URL, { allowHttp: true });
   await database.init();
   try {
+    registerAllHandlers();
     await registerFixtures().catch((err) => {
       console.error("[fixtures] failed to register ABI fixtures:", err.message);
     });
@@ -77,7 +79,11 @@ export async function runBackfill({ fromLedger, toLedger, rpcClient, database = 
     }
 
     for (let ledger = firstLedger; ledger <= lastLedger; ledger++) {
-      await indexLedger(ledger, client, { onlyLedger: ledger, submitOnchain: false });
+      await indexLedger(ledger, client, {
+        onlyLedger: ledger,
+        database,
+        submitOnchain: false,
+      });
       await database.setBackfillCheckpoint(fromLedger, ledger);
       renderProgress(ledger - fromLedger + 1, total, ledger);
     }

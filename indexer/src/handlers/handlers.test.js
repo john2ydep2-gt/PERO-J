@@ -15,10 +15,58 @@
  *   node src/handlers/handlers.test.js
  */
 
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { handleClaim } from "./claim.js";
 import { handleFeeWithdrawn } from "./feeWithdrawn.js";
 import { handleRewardPoints } from "./rewardPoints.js";
+import { registerAllHandlers } from "./index.js";
 import { db } from "../db.js";
+
+describe("domain handler registration", () => {
+  it("registers and dispatches every supported contract topic", async () => {
+    const registered = new Map();
+    const expectedTopics = [
+      "bet_placed",
+      "claim",
+      "fee_withdrawn",
+      "reward_points",
+      "oracle_submission",
+      "oracle_dispute",
+      "oracle_finalized",
+      "council_vote",
+    ];
+    const registry = {
+      registerEventHandler(domain, action, handler) {
+        assert.equal(domain, "*");
+        registered.set(action, handler);
+        return () => registered.delete(action);
+      },
+      dispatch(event, context) {
+        const action = event.topic[0].sym();
+        return registered.get(action)(event, context);
+      },
+    };
+    const unregisterDomainHandlers = registerAllHandlers(registry);
+    assert.deepEqual([...registered.keys()], expectedTopics);
+    unregisterDomainHandlers();
+
+    const testHandlers = Object.fromEntries(expectedTopics.map((action) => [action, async () => action]));
+    const unregister = registerAllHandlers(registry, testHandlers);
+
+    try {
+      assert.deepEqual([...registered.keys()], expectedTopics);
+      for (const action of registered.keys()) {
+        assert.equal(
+          await registry.dispatch({ topic: [{ sym: () => action }] }, { decodedEvent: { function: action } }),
+          action,
+        );
+      }
+    } finally {
+      unregister();
+    }
+  });
+});
 
 // Test fixtures
 const TEST_USER = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -63,7 +111,7 @@ async function runTests() {
     console.assert(claims1.claims.length === 1, `Expected 1 claim, got ${claims1.claims.length}`);
     console.assert(
       claims1.claims[0].status === "completed",
-      `Expected status completed, got ${claims1.claims[0].status}`
+      `Expected status completed, got ${claims1.claims[0].status}`,
     );
     console.log("✓ Claim recorded and balance updated\n");
 
@@ -167,7 +215,10 @@ async function runTests() {
 }
 
 // Run if executed directly
-if (import.meta.url === `file://${process.argv[1].replace(/\\/g, "/")}`) {
+if (
+  process.env.NODE_TEST_CONTEXT === undefined &&
+  import.meta.url === `file://${process.argv[1].replace(/\\/g, "/")}`
+) {
   runTests();
 }
 

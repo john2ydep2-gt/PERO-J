@@ -2,7 +2,7 @@ import {
   Account,
   Contract,
   Networks,
-  SorobanRpc,
+  rpc as SorobanRpc,
   TransactionBuilder,
 } from '@stellar/stellar-sdk';
 import { scValToJs } from './scval.js';

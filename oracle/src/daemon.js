@@ -11,12 +11,14 @@ import {
 } from "./workers/bond-escrow-audit.ts";
 import { adapterMetrics } from "./adapters/metrics.js";
 import { challengeWindowSeconds } from "./challenge-window.js";
+import { pollAndChallengeSubmissions } from "./workers/auto-challenge.js";
 import { finalizeUncontestedMarkets } from "./workers/auto-finalizer.js";
 import { submitExpiredMarket } from "./workers/auto-submitter.js";
 import { CircuitBreaker } from "./circuitBreaker.js";
 
 const POLL_MS = Number(process.env.ORACLE_POLL_MS) || 15_000;
 const FINALIZE_POLL_MS = Number(process.env.ORACLE_FINALIZE_POLL_MS) || 60_000;
+const CHALLENGE_POLL_MS = Number(process.env.ORACLE_CHALLENGE_POLL_MS) || 15_000;
 const HEARTBEAT_MS = Number(process.env.ORACLE_HEARTBEAT_MS) || 60_000;
 const HEALTH_PORT = Number(process.env.ORACLE_HEALTH_PORT) || 9101;
 
@@ -111,11 +113,23 @@ export async function finalizeOnce(
   metrics.lastFinalizeAt = Date.now();
 }
 
+/** Verify and challenge high-confidence conflicting third-party submissions. */
+export async function challengeOnce(
+  db = pool,
+  challenge = pollAndChallengeSubmissions,
+) {
+  const result = await challenge(db);
+  metrics.submissionsChallenged += result.challenged;
+  metrics.challengeErrors += result.failed;
+  metrics.lastChallengeAt = Date.now();
+}
+
 async function run() {
   challengeWindowSeconds(); // Refuse to start on an invalid window.
   let stopping = false;
   let timer;
   let finalizeTimer;
+  let challengeTimer;
 
   const councilConfig = getCouncilInactivityConfig();
   const stopCouncilMonitor = councilConfig
@@ -182,6 +196,18 @@ async function run() {
     }
   };
 
+  const challengeLoop = async () => {
+    try {
+      await challengeOnce();
+    } catch (err) {
+      metrics.challengeErrors++;
+      console.error("[oracle] challenge poll failed:", err.message);
+    }
+    if (!stopping) {
+      challengeTimer = setTimeout(challengeLoop, CHALLENGE_POLL_MS);
+    }
+  };
+
   const heartbeat = setInterval(
     () =>
       console.log(
@@ -223,6 +249,7 @@ async function run() {
     console.log(`[oracle] ${signal} received, shutting down`);
     clearTimeout(timer);
     clearTimeout(finalizeTimer);
+    clearTimeout(challengeTimer);
     clearInterval(heartbeat);
     stopCouncilMonitor?.();
     stopBondAudit?.();
@@ -233,7 +260,7 @@ async function run() {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
-  await Promise.all([loop(), finalizeLoop()]);
+  await Promise.all([loop(), finalizeLoop(), challengeLoop()]);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

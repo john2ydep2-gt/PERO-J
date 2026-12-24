@@ -16,7 +16,9 @@ describe("indexLedger ABI update event handling", () => {
     let metadataName = "Old ABI";
     let metadataReads = 0;
     db.getContractMeta = async (contractId) => {
-      assert.equal(contractId, TARGET_CONTRACT_ID);
+      if (contractId !== TARGET_CONTRACT_ID) {
+        return null;
+      }
       metadataReads++;
       return { id: contractId, name: metadataName, functions: [] };
     };
@@ -46,10 +48,13 @@ describe("indexLedger ABI update event handling", () => {
         txHash: "update-event",
       };
       await indexLedger(101, {
+        getLatestLedger: async () => ({ sequence: 101 }),
         getEvents: async ({ startLedger }) => {
           assert.equal(startLedger, 101);
           return { events: [updateEvent], latestLedger: 101 };
         },
+      }, {
+        database: { upsertEvent: async () => {} },
       });
 
       const afterUpdate = await decode(targetEvent);

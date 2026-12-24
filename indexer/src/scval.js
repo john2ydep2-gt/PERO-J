@@ -1,4 +1,4 @@
-import { StrKey } from "@stellar/stellar-sdk";
+import { scValToNative, StrKey } from "@stellar/stellar-sdk";
 
 /**
  * Convert any ScVal XDR object to a native JavaScript value.
@@ -10,6 +10,18 @@ import { StrKey } from "@stellar/stellar-sdk";
 export function scValToJs(val) {
   if (!val) {
     return null;
+  }
+
+  if (typeof val.switch !== "function") {
+    if (val.type === "scvLedgerKeyContractInstance" || val.type === "scvContractInstance") {
+      return "";
+    }
+    if (val.type === "scvLedgerKeyNonce") {
+      const key = val.nonceKey;
+      const nonce = typeof key?.nonce === "function" ? key.nonce() : key?.nonce;
+      return `<nonce:${BigInt(nonce).toString()}>`;
+    }
+    return scValToNative(val);
   }
 
   const type = val.switch().name;
