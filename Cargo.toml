@@ -3,4 +3,4 @@ resolver = "2"
 members  = ["contracts/explorer", "contracts/ipredict_token", "contracts/market", "contracts/referral_registry"]
 
 [workspace.dependencies]
-soroban-sdk = { version = "=21.7.7" }
+soroban-sdk = { version = "=30.1.0" }
