@@ -139,7 +139,8 @@ impl ReferralRegistry {
             panic_with_error!(&env, Error::NoBetPlaced);
         }
         let cooldown: u64 = get(&env, &DataKey::Cooldown);
-        if env.ledger().timestamp() < r.registered_at + cooldown {
+        let unlock_at = r.registered_at.saturating_add(cooldown);
+        if env.ledger().timestamp() < unlock_at {
             panic_with_error!(&env, Error::CooldownActive);
         }
         r.claimed = true;
@@ -147,7 +148,8 @@ impl ReferralRegistry {
 
         let pk = DataKey::Points(user.clone());
         let pts: u32 = env.storage().persistent().get(&pk).unwrap_or(0);
-        env.storage().persistent().set(&pk, &(pts + WELCOME_POINTS));
+        let next_pts = pts.saturating_add(WELCOME_POINTS);
+        env.storage().persistent().set(&pk, &next_pts);
 
         let token: Address = get(&env, &DataKey::Token);
         env.invoke_contract::<()>(
