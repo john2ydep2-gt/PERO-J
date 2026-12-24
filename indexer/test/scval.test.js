@@ -71,7 +71,7 @@ describe("scValToJs", () => {
   describe("scvU128", () => {
     it("correctly reconstructs max uint128 value", () => {
       const val = xdr.ScVal.scvU128(
-        new xdr.UInt128Parts({
+        new xdr.Uint128Parts({
           hi: xdr.Uint64.fromString("18446744073709551615"),
           lo: xdr.Uint64.fromString("18446744073709551615"),
         })
@@ -99,7 +99,7 @@ describe("scValToJs", () => {
     it("correctly reconstructs max uint256 value", () => {
       const maxU64 = "18446744073709551615";
       const val = xdr.ScVal.scvU256(
-        new xdr.UInt256Parts({
+        new xdr.Uint256Parts({
           hiHi: xdr.Uint64.fromString(maxU64),
           hiLo: xdr.Uint64.fromString(maxU64),
           loHi: xdr.Uint64.fromString(maxU64),
