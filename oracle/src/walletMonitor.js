@@ -14,4 +14,4 @@ async function checkHotWalletBalance(server, publicKey, minFloorXlm = 50.0) {
   };
 }
 
-module.exports = { checkHotWalletBalance };
+export { checkHotWalletBalance };
