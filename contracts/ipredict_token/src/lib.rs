@@ -46,8 +46,19 @@ fn balance_of(env: &Env, who: &Address) -> i128 {
         .unwrap_or(0)
 }
 
+const DAY_IN_LEDGERS: u32 = 17_280;
+const TTL_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
+const TTL_EXTEND_TO: u32 = 90 * DAY_IN_LEDGERS;
+
 fn set_balance(env: &Env, who: &Address, amount: i128) {
-    env.storage().persistent().set(&DataKey::Balance(who.clone()), &amount);
+    let key = DataKey::Balance(who.clone());
+    env.storage().persistent().set(&key, &amount);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    env.storage()
+        .instance()
+        .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
 #[contractimpl]
