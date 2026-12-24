@@ -8,6 +8,43 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Bug Fixes
 
+- Drain in-flight work during shutdown ([`1ff7425`](../../commit/1ff74255f8fd02e52bedccb1ebd53ba6630b6a47))
+
+Wait up to 25s for the current market before closing the pool, answer 503
+  on /health while draining, and restore the politics adapter module that
+  had been overwritten, which stopped the daemon from being imported.
+
+
+- Read auth from fee bumps and every operation ([`41f0ccf`](../../commit/41f0ccf57a619672a4638a5b3c3feb98acbb8808))
+
+Also move auth.js and scval.js to the XDR object API of stellar-sdk 17,
+  under which both failed on any input.
+
+
+- Lock DLQ rows with FOR UPDATE SKIP LOCKED ([`1b32fde`](../../commit/1b32fdec20ee280ca13e376f50ba5cb1a74a3211))
+
+Claim and dispatch one row per transaction, skip overlapping ticks, cap
+  and jitter the backoff, and export DLQ metrics. Also close the migration
+  15 template literal, which stopped db.js from parsing.
+
+
+- Repair broken merge artifacts and undefined variables in indexer/src/index.js ([`c7efc01`](../../commit/c7efc01fa0cbea6a60c05125fd1ec2089a1432c8))
+
+- Repair workspace build and explorer event counter ([`2d46ea8`](../../commit/2d46ea8f75cc98e8348c7f16ba21aa4c058bc387))
+
+Restore explorer Soroban SDK to 21.7.7 so the workspace resolves, repair pre-existing merge corruption in the market contract, and persist EventSeq consistently
+
+
+- Repair workspace build and explorer event counter ([`6f7ad90`](../../commit/6f7ad90aad6c8d674d72318421483cc22dded111))
+
+Restore explorer Soroban SDK to 21.7.7 so the workspace resolves, repair pre-existing merge corruption in the market contract, and persist EventSeq consistently
+
+
+- Persist dispute bond, update persistent EventSeq, deduplicate token crate, and credit referral rewards ([`2da49da`](../../commit/2da49da99e059106dca53072e4342dc82d09d2f0))
+
+Closes [#1276](../../issues/1276), Closes [#1277](../../issues/1277), Closes [#1278](../../issues/1278), Closes [#1284](../../issues/1284)
+
+
 - Enforce registered_by == caller and use checked arithmetic ([`f5a5be7`](../../commit/f5a5be71aa4c785430fedf4dd6b36f3caa7bbb1a))
 
 Closes [#1282](../../issues/1282), Closes [#1285](../../issues/1285)
@@ -1402,6 +1439,8 @@ Closes [#1385](../../issues/1385)
 
 ### Documentation
 
+- Auto-update CHANGELOG.md [skip ci] ([`faba62f`](../../commit/faba62f7b61110a8439886ad9abf0e43e4ab6808))
+
 - Auto-update CHANGELOG.md [skip ci] ([`6fa52f9`](../../commit/6fa52f99e6d6f36cc4cdc698b49da5896b82b528))
 
 - Auto-update CHANGELOG.md [skip ci] ([`1153faa`](../../commit/1153faa751d3ad549064df1d2cbed831cf229c54))
@@ -2014,6 +2053,42 @@ Closes [#1195](../../issues/1195)
 
 
 ### Features
+
+- Add RPC failover and oracle resilience ([`4094292`](../../commit/40942925913806cc981c54fa25b87f75894fe167))
+
+- Support multiple markets per MarketContract instance keyed by market_id ([`4c1c0b3`](../../commit/4c1c0b3ee6a9824fa90c4dcdc789bcfd07429a43))
+
+Closes [#1290](../../issues/1290)
+
+  - Add contracts/market/src/lib.rs with MarketContract
+  - create_market(env, creator, title, description, source_url, ends_at) -> u64
+  - Storage keyed by market_id: DataKey::Market(u64), Dispute(u64),
+    BettorCount(u64), Bettor(u64,u32), Stake(u64, Address, bool)
+  - place_bet, submit_outcome, challenge_outcome, expire_council_dispute,
+    expire_market, claim, refund all accept market_id: u64
+  - get_market, get_market_bettors, required_bond, get_odds, get_pool, market_count
+  - Unit tests verify full state isolation between distinct market_ids
+  - Add contracts/market to Cargo workspace members
+
+
+- Add admin-gated upgrade entry point to all contracts ([`65b6cd9`](../../commit/65b6cd955d22b625860db6d29734205171dd7352))
+
+Adds upgrade(env, admin, new_wasm_hash) to MarketContract, ExplorerContract, IPredictToken, and ReferralRegistry. Each verifies admin authorization, emits an upgrade event with the new hash, and then invokes update_current_contract_wasm. Updates upgrade playbook and multisig guide invocations with the admin parameter.
+
+  Closes [#1287](../../issues/1287)
+
+
+- Add deregister_contract and paginated contract listing ([`2be9925`](../../commit/2be9925e41994c1d7e836c53a8cddb24465cdb1a))
+
+Adds admin-gated deregistration with storage cleanup and dereg event emission, plus cursor-style get_contracts_page capped at MAX_PAGE.
+
+  Closes [#1286](../../issues/1286)
+
+
+- Add finalize_outcome, claim_payout/refund, TTL extensions, and structured events ([`160705f`](../../commit/160705fe00789a04ad445f8bb644b1ea91ae78c0))
+
+Closes [#1279](../../issues/1279), Closes [#1280](../../issues/1280), Closes [#1281](../../issues/1281), Closes [#1283](../../issues/1283)
+
 
 - Council governance voting panel ([#1330](../../issues/1330)) ([`14ee530`](../../commit/14ee5304db9244e0cf9c6dcedbbf6cf4f5a0adfc))
 
@@ -3001,6 +3076,25 @@ Add BaseAdapter (token bucket, timeouts, bounded retries) and an
 
 ### Testing
 
+- Add libFuzzer / proptest invariant fuzz target for MarketContract ([`e224f9a`](../../commit/e224f9a26b7cf26b7edc1b35cd577a5e6169c9a3))
+
+Closes [#1291](../../issues/1291)
+
+  - Add contracts/market/fuzz/fuzz_targets/market_lifecycle.rs:
+    * Exercises randomised multi-user sequences of create_market, place_bet,
+      submit_outcome, challenge_outcome, expire_council_dispute, expire_market,
+      claim, refund, pause, and unpause.
+    * Asserts balance-conservation invariant after every sequence:
+      pool_total <= original_bets_escrowed, total_paid_out <= total_escrowed.
+    * Verifies all invalid state transitions return typed Error variants
+      rather than panicking unexpectedly (try_* wrappers).
+  - Add contracts/market/fuzz/Cargo.toml (libfuzzer-sys + arbitrary-derive).
+  - Add invariant_1000_randomised_sequences proptest-compatible test that
+    runs 1 000+ sequences via a deterministic LCG (no nightly required).
+  - Extend .github/workflows/ci.yml with a 'market' job that runs both
+    unit tests and the invariant fuzz suite on every push/PR
+
+
 - Consolidate lifecycle test location ([#1392](../../issues/1392)) ([`7e9942a`](../../commit/7e9942a6e276f302b03a328dc889ab9a4b40143f))
 
 Closes [#1392](../../issues/1392)
@@ -3364,6 +3458,12 @@ Bumps [lru-cache](https://github.com/isaacs/node-lru-cache) from 11.0.2 to 11.5.
 
 
 ### Security
+
+- Read drift totals by SDK simulation ([`0cec0d4`](../../commit/0cec0d4b06c4e5d99acd3d555c923671ad7bd1f5))
+
+Drop the soroban CLI shell-out and admin secret, sample open markets with
+  an indexed cursor, and count drift in Prometheus.
+
 
 - Block wildcard credential reflection and escape CORS regex ([`f7995c2`](../../commit/f7995c23bb5d59ccf61a9fc2ed981f4c9d3c0f03))
 
