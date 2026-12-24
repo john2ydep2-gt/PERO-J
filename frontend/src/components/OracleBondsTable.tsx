@@ -53,7 +53,7 @@ export default function OracleBondsTable({
   }
 
   return (
-    <div className="table-scroll">
+    <div className="table-scroll" role="region" aria-label="Oracle bonds, scrollable table" tabIndex={0}>
       <table className="bonds-table">
         <thead>
           <tr>

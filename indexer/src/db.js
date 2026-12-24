@@ -312,6 +312,25 @@ const migrations = [
 
     `,
   },
+  {
+    id: 18,
+    name: "council_votes_for_observability",
+    sql: `
+      CREATE TABLE IF NOT EXISTS council_votes (
+        id SERIAL PRIMARY KEY,
+        market_id TEXT NOT NULL REFERENCES markets(id) ON DELETE RESTRICT,
+        voter_address VARCHAR(56) NOT NULL,
+        outcome BOOLEAN NOT NULL,
+        source TEXT NOT NULL DEFAULT 'on_chain' CHECK (source IN ('on_chain', 'off_chain')),
+        voted_at TIMESTAMPTZ NOT NULL,
+        tx_hash VARCHAR(64),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT council_votes_market_voter_key UNIQUE (market_id, voter_address),
+        CONSTRAINT council_votes_on_chain_tx_hash CHECK (source <> 'on_chain' OR tx_hash IS NOT NULL)
+      );
+      CREATE INDEX IF NOT EXISTS idx_council_votes_market ON council_votes (market_id);
+    `,
+  },
 ];
 
 process.on("unhandledRejection", async (err) => {
@@ -434,6 +453,79 @@ export const db = {
    */
   async close() {
     await pool.end();
+  },
+
+  /**
+   * Atomically record a BetPlaced event: insert the bet row and update the
+   * parent market's pool totals and updated_at in a single transaction.
+   *
+   * Idempotent: replaying the same (tx_hash, event_index) pair is a no-op
+   * because of the UNIQUE constraint on bets(tx_hash, event_index).
+   *
+   * @param {object} bet
+   * @param {string} bet.market_id   - Canonical market id (markets.id).
+   * @param {string} bet.bettor      - Bettor's Stellar address.
+   * @param {string} bet.outcome     - "yes" or "no".
+   * @param {string|number} bet.amount - Raw bet amount (stored as NUMERIC).
+   * @param {string} bet.tx_hash     - Transaction hash.
+   * @param {number} bet.event_index - Position of this event within the tx.
+   * @returns {Promise<{ inserted: boolean }>}
+   */
+  async upsertBetPlaced({ market_id, bettor, outcome, amount, tx_hash, event_index }) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      // Upsert the market row so it exists before the FK insert.
+      await client.query(
+        `INSERT INTO markets (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`,
+        [market_id]
+      );
+
+      // Insert the bet. ON CONFLICT DO NOTHING makes replay a no-op.
+      const { rowCount } = await client.query(
+        `INSERT INTO bets (market_id, bettor, outcome, amount, tx_hash, event_index)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT ON CONSTRAINT uq_bets_tx_event DO NOTHING`,
+        [market_id, bettor, outcome, String(amount), tx_hash, event_index]
+      );
+
+      const inserted = rowCount > 0;
+
+      if (inserted) {
+        // Only update pool totals when the bet was actually new.
+        const yesInc = outcome === "yes" ? String(amount) : "0";
+        const noInc  = outcome === "no"  ? String(amount) : "0";
+        await client.query(
+          `UPDATE markets
+           SET total_yes  = total_yes  + $2,
+               total_no   = total_no   + $3,
+               bet_count  = bet_count  + 1,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [market_id, yesInc, noInc]
+        );
+      }
+
+      await client.query("COMMIT");
+      return { inserted };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  },
+
+  /**
+   * Fetch a single market row by its canonical id.
+   *
+   * @param {string} id
+   * @returns {Promise<{ id: string, total_yes: string, total_no: string, bet_count: number, updated_at: Date, created_at: Date }|null>}
+   */
+  async getMarket(id) {
+    const { rows } = await pool.query("SELECT * FROM markets WHERE id = $1", [id]);
+    return rows[0] ?? null;
   },
 
   /**
@@ -1353,6 +1445,32 @@ export const db = {
       FROM dispute_bonds
     `);
     return rows[0];
+  },
+
+  async isNonceConsumed(providerId, nonce) {
+    const { rowCount } = await pool.query(
+      "SELECT 1 FROM oracle_consumed_nonces WHERE provider_id = $1 AND nonce = $2 LIMIT 1",
+      [providerId, nonce],
+    );
+    return rowCount > 0;
+  },
+
+  async recordOracleNonce({ provider_id, nonce, market_id, chain_id, timestamp }) {
+    const { rows } = await pool.query(
+      `INSERT INTO oracle_consumed_nonces
+         (provider_id, nonce, market_id, chain_id, domain_separator, signed_at)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [provider_id, nonce, market_id, chain_id, "PERO-J_ORACLE_ATTESTATION_V1", timestamp],
+    );
+    return rows[0];
+  },
+
+  async pruneExpiredOracleNonces(retentionHours = 24) {
+    const { rows } = await pool.query(
+      "SELECT prune_expired_oracle_nonces($1) AS deleted_count",
+      [retentionHours],
+    );
+    return Number(rows[0]?.deleted_count ?? 0);
   },
 
   /**

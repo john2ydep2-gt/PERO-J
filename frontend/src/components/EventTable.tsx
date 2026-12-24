@@ -14,6 +14,33 @@ export default function EventTable({
   emptySubtitle = "Register your contract to start decoding events",
 }: Props) {
   const [expandedSeq, setExpandedSeq] = useState<number | null>(null);
+  const [sort, setSort] = useState<{ key: "seq" | "ledger" | "function"; dir: "asc" | "desc" } | null>(null);
+
+  const sortedEvents = sort
+    ? [...events].sort((a, b) => {
+        const av = a[sort.key];
+        const bv = b[sort.key];
+        const cmp = typeof av === "number" && typeof bv === "number"
+          ? av - bv
+          : String(av).localeCompare(String(bv));
+        return sort.dir === "asc" ? cmp : -cmp;
+      })
+    : events;
+
+  const sortProps = (key: "seq" | "ledger" | "function") => ({
+    "aria-sort": (sort?.key === key ? (sort.dir === "asc" ? "ascending" : "descending") : "none") as
+      | "ascending" | "descending" | "none",
+  });
+  const sortButton = (key: "seq" | "ledger" | "function", label: string) => (
+    <button
+      type="button"
+      onClick={() => setSort((s) => ({ key, dir: s?.key === key && s.dir === "asc" ? "desc" : "asc" }))}
+      aria-label={`Sort by ${label}`}
+      style={{ background: "none", border: 0, color: "inherit", cursor: "pointer", padding: 0, font: "inherit" }}
+    >
+      {label}
+    </button>
+  );
   if (!events.length) {
     return (
       <div style={{ textAlign: "center", padding: "40px 20px" }} role="status">
@@ -45,19 +72,24 @@ export default function EventTable({
   }
 
   return (
-    <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", maxWidth: "100%" }}>
+    <div
+      role="region"
+      aria-label="Decoded events, scrollable table"
+      tabIndex={0}
+      style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", maxWidth: "100%" }}
+    >
       <table style={{ width: "100%", minWidth: 560, borderCollapse: "collapse" }}>
         <caption className="sr-only">Decoded contract events</caption>
         <thead>
           <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--muted)" }}>
-            <th scope="col" style={th}>Seq</th>
-            <th scope="col" style={th}>Ledger</th>
-            <th scope="col" style={th}>Function</th>
+            <th scope="col" style={th} {...sortProps("seq")}>{sortButton("seq", "Seq")}</th>
+            <th scope="col" style={th} {...sortProps("ledger")}>{sortButton("ledger", "Ledger")}</th>
+            <th scope="col" style={th} {...sortProps("function")}>{sortButton("function", "Function")}</th>
             <th scope="col" style={th}>Description</th>
           </tr>
         </thead>
         <tbody>
-          {events.map(ev => {
+          {sortedEvents.map(ev => {
             const isExpanded = expandedSeq === ev.seq;
             const isLongDescription = ev.description.length > 60;
             return (

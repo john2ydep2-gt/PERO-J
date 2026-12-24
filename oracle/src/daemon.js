@@ -1,5 +1,5 @@
 import http from "node:http";
-import pg from "pg";
+import { createConnectionPool } from "../../db/connection.js";
 import {
   getCouncilInactivityConfig,
   startCouncilInactivityMonitor,
@@ -9,10 +9,12 @@ import {
   getBondAuditConfig,
   startBondEscrowAudit,
 } from "./workers/bond-escrow-audit.ts";
+import { adapterMetrics } from "./adapters/metrics.js";
 import { challengeWindowSeconds } from "./challenge-window.js";
 import { pollAndChallengeSubmissions } from "./workers/auto-challenge.js";
 import { finalizeUncontestedMarkets } from "./workers/auto-finalizer.js";
 import { submitExpiredMarket } from "./workers/auto-submitter.js";
+import { CircuitBreaker } from "./circuitBreaker.js";
 
 const POLL_MS = Number(process.env.ORACLE_POLL_MS) || 15_000;
 const FINALIZE_POLL_MS = Number(process.env.ORACLE_FINALIZE_POLL_MS) || 60_000;
@@ -20,13 +22,11 @@ const CHALLENGE_POLL_MS = Number(process.env.ORACLE_CHALLENGE_POLL_MS) || 15_000
 const HEARTBEAT_MS = Number(process.env.ORACLE_HEARTBEAT_MS) || 60_000;
 const HEALTH_PORT = Number(process.env.ORACLE_HEALTH_PORT) || 9101;
 
-const pool = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
-  max: 5,
-});
+const pool = createConnectionPool("oracle");
 
 export const metrics = {
   startedAt: Date.now(),
+  oracleDryRunMode: process.env.ORACLE_DRY_RUN === "true" ? 1 : 0,
   lastPollAt: null,
   polls: 0,
   pollErrors: 0,
@@ -35,10 +35,37 @@ export const metrics = {
   lastFinalizeAt: null,
   marketsFinalized: 0,
   finalizeErrors: 0,
-  lastChallengeAt: null,
-  submissionsChallenged: 0,
-  challengeErrors: 0,
+  oracle_circuit_breaker_open: 0,
 };
+
+const COUNTER_METRICS = {
+  polls: "oracle_polls_total",
+  pollErrors: "oracle_poll_errors_total",
+  marketsSubmitted: "oracle_markets_submitted_total",
+  resolutionHalts: "oracle_resolution_halts_total",
+  marketsFinalized: "oracle_markets_finalized_total",
+  finalizeErrors: "oracle_finalize_errors_total",
+};
+
+/** Daemon counters plus per-adapter request metrics, in Prometheus text format. */
+export function renderPrometheus() {
+  const lines = [];
+  for (const [key, name] of Object.entries(COUNTER_METRICS)) {
+    lines.push(`# TYPE ${name} counter`, `${name} ${metrics[key]}`);
+  }
+  return `${lines.join("\n")}\n${adapterMetrics.render()}`;
+}
+
+/**
+ * Load the persisted circuit breaker state for the oracle service and keep
+ * the `oracle_circuit_breaker_open` gauge in sync with it.
+ */
+export async function loadCircuitBreaker(db = pool, serviceName = "oracle") {
+  const breaker = new CircuitBreaker({ db, serviceName });
+  await breaker.load();
+  metrics.oracle_circuit_breaker_open = breaker.isOpen() ? 1 : 0;
+  return breaker;
+}
 
 /**
  * Scan for expired open markets and submit each one, stopping as soon as
@@ -76,6 +103,10 @@ export async function finalizeOnce(
   db = pool,
   finalizeAll = finalizeUncontestedMarkets,
 ) {
+  if (process.env.ORACLE_DRY_RUN === "true") {
+    metrics.lastFinalizeAt = Date.now();
+    return;
+  }
   const { finalized, failed } = await finalizeAll(db);
   metrics.marketsFinalized += finalized;
   metrics.finalizeErrors += failed;
@@ -110,6 +141,13 @@ async function run() {
     );
   }
 
+  const breaker = await loadCircuitBreaker(pool);
+  if (breaker.isOpen()) {
+    console.warn(
+      "[oracle] circuit breaker restored in OPEN state from PostgreSQL; automated resolution halted until cooldown or operator reset",
+    );
+  }
+
   const auditConfig = getBondAuditConfig();
   const guard = auditConfig ? new BondEscrowGuard(pool, auditConfig) : null;
   const stopBondAudit = guard
@@ -126,8 +164,16 @@ async function run() {
       await pollOnce(
         pool,
         submitExpiredMarket,
-        guard ? () => guard.isResolutionAllowed() : undefined,
+        async () => {
+          if (guard && !(await guard.isResolutionAllowed())) {
+            return false;
+          }
+          const allowed = await breaker.canSubmit();
+          metrics.oracle_circuit_breaker_open = breaker.isOpen() ? 1 : 0;
+          return allowed;
+        },
       );
+      metrics.oracle_circuit_breaker_open = breaker.isOpen() ? 1 : 0;
     } catch (err) {
       metrics.pollErrors++;
       console.error("[oracle] poll failed:", err.message);
@@ -172,12 +218,21 @@ async function run() {
 
   const server = http
     .createServer((req, res) => {
+      if (req.url === "/metrics") {
+        res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+        res.end(renderPrometheus());
+        return;
+      }
       res.setHeader("Content-Type", "application/json");
-      if (req.url === "/health") {
+      if (req.url === "/metrics") {
+        res.setHeader("Content-Type", "text/plain; version=0.0.4");
+        res.end(`oracle_dry_run_mode ${metrics.oracleDryRunMode}\n`);
+      } else if (req.url === "/health") {
         res.end(JSON.stringify({
             status: "ok",
             ...metrics,
             bondEscrow: guard?.status ?? null,
+            circuitBreaker: breaker.status,
           }));
       } else {
         res.statusCode = 404;

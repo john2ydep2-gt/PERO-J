@@ -1,6 +1,9 @@
 import { useId, useMemo, useState, useCallback } from "react";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 
 export const PROTOCOL_FEE_RATE = 0.02;
+const SLIPPAGE_STORAGE_KEY = "betslip.slippagePercent";
+const PRICE_IMPACT_WARNING_THRESHOLD = 5;
 
 export interface PayoutEstimate {
   grossPayout: number;
@@ -22,11 +25,23 @@ export interface BetSlipProps {
   outcome?: string;
   marketLabel?: string;
   onStakeChange?: (stake: number) => void;
-  onPlaceBet?: (stake: number, netReturn?: number) => void;
+  /** Return false when the caller reports the outcome itself. */
+  onPlaceBet?: (stake: number, netReturn?: number) => void | boolean;
 }
 
 function nonNegative(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function readStoredSlippage(): number {
+  try {
+    const raw = typeof window !== "undefined" ? window.localStorage.getItem(SLIPPAGE_STORAGE_KEY) : null;
+    if (raw == null) return DEFAULT_SLIPPAGE_PERCENT;
+    const parsed = Number(raw);
+    return validateSlippagePercent(parsed) ? parsed : DEFAULT_SLIPPAGE_PERCENT;
+  } catch {
+    return DEFAULT_SLIPPAGE_PERCENT;
+  }
 }
 
 export function calculatePayout(stake: number, pool: number, totalPool: number = pool): PayoutEstimate {
@@ -76,9 +91,14 @@ export default function BetSlip({
   const effectiveLabel = outcome ?? marketLabel ?? "Outcome";
 
   const stakeInputId = useId();
+  const slippageInputId = useId();
   const [stakeText, setStakeText] = useState(String(nonNegative(initialStake)));
   const [isOpen, setIsOpen] = useState(false);
+  const drawerRef = useDialogFocus<HTMLElement>({ open: isOpen, onClose: () => setIsOpen(false) });
   const [placed, setPlaced] = useState(false);
+  const [slippageOpen, setSlippageOpen] = useState(false);
+  const [slippagePercent, setSlippagePercent] = useState<number>(() => readStoredSlippage());
+  const [customSlippageText, setCustomSlippageText] = useState<string>(() => String(readStoredSlippage()));
 
   const stake = nonNegative(Number(stakeText));
   const sliderMax = Math.max(step, maxStake && maxStake > 0 ? maxStake : effectivePool || 100, stake);
@@ -86,6 +106,50 @@ export default function BetSlip({
     () => calculatePayout(stake, effectivePool, effectiveTotalPool),
     [stake, effectivePool, effectiveTotalPool],
   );
+
+  const preBetOdds = useMemo(
+    () => (effectivePool > 0 ? effectiveTotalPool / effectivePool : 0),
+    [effectivePool, effectiveTotalPool],
+  );
+  const postBetOdds = useMemo(
+    () => (effectivePool + stake > 0 ? effectiveTotalPool / (effectivePool + stake) : 0),
+    [effectivePool, effectiveTotalPool, stake],
+  );
+  const priceImpactPercent = useMemo(
+    () => (preBetOdds > 0 ? ((preBetOdds - postBetOdds) / preBetOdds) * 100 : 0),
+    [preBetOdds, postBetOdds],
+  );
+  const highPriceImpact = priceImpactPercent > PRICE_IMPACT_WARNING_THRESHOLD;
+
+  const minAcceptableOdds = useMemo(
+    () => computeMinAcceptableOdds(preBetOdds, slippagePercent),
+    [preBetOdds, slippagePercent],
+  );
+
+  useEffect(() => {
+    try {
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(SLIPPAGE_STORAGE_KEY, String(slippagePercent));
+      }
+    } catch {
+      // ignore storage failures
+    }
+  }, [slippagePercent]);
+
+  const selectSlippage = useCallback((percent: number) => {
+    if (!validateSlippagePercent(percent)) return;
+    setSlippagePercent(percent);
+    setCustomSlippageText(String(percent));
+  }, []);
+
+  const handleCustomSlippageChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
+    const text = event.target.value;
+    setCustomSlippageText(text);
+    const parsed = Number(text);
+    if (text !== "" && validateSlippagePercent(parsed)) {
+      setSlippagePercent(parsed);
+    }
+  }, []);
 
   const updateStake = useCallback((next: number) => {
     const value = nonNegative(next);
@@ -106,8 +170,7 @@ export default function BetSlip({
 
   const handlePlaceBet = () => {
     if (stake <= 0) return;
-    onPlaceBet?.(stake, estimate.netReturn);
-    setPlaced(true);
+    if (onPlaceBet?.(stake, estimate.netReturn) !== false) setPlaced(true);
   };
 
   return (
@@ -131,6 +194,9 @@ export default function BetSlip({
       )}
 
       <aside
+        ref={drawerRef}
+        role={isOpen ? "dialog" : undefined}
+        aria-modal={isOpen || undefined}
         className={`bet-slip${isOpen ? " bet-slip--open" : ""} card`}
         aria-label="Bet slip payout calculator"
         style={{ display: "flex", flexDirection: "column", gap: 16 }}
@@ -185,7 +251,68 @@ export default function BetSlip({
         </div>
 
         <div style={{ display: "grid", gap: 8, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+          <button
+            type="button"
+            onClick={() => setSlippageOpen((v) => !v)}
+            aria-expanded={slippageOpen}
+            aria-controls={`${slippageInputId}-panel`}
+            style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "none", border: "none", padding: 0, cursor: "pointer", color: "inherit" }}
+          >
+            <span style={{ fontWeight: 600 }}>Slippage tolerance</span>
+            <span style={{ color: "var(--muted)", fontSize: 12 }}>
+              {slippagePercent}% {slippageOpen ? "▾" : "▸"}
+            </span>
+          </button>
+          {slippageOpen && (
+            <div id={`${slippageInputId}-panel`} style={{ display: "grid", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {SLIPPAGE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => selectSlippage(preset)}
+                    aria-pressed={slippagePercent === preset}
+                    className={`badge ${slippagePercent === preset ? "green" : ""}`}
+                  >
+                    {preset}%
+                  </button>
+                ))}
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <label htmlFor={slippageInputId} style={{ fontSize: 12, color: "var(--muted)" }}>
+                  Custom %
+                </label>
+                <input
+                  id={slippageInputId}
+                  type="number"
+                  min={0}
+                  step="0.1"
+                  value={customSlippageText}
+                  onChange={handleCustomSlippageChange}
+                  style={{ width: 80 }}
+                />
+              </div>
+              <p style={{ color: "var(--muted)", fontSize: 12 }}>
+                Min acceptable odds: {minAcceptableOdds.toFixed(4)}
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: "grid", gap: 8, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
           <h4 style={{ fontSize: 14, marginBottom: 4 }}>Estimated payout</h4>
+          <DetailRow label="Pre-bet odds" value={preBetOdds.toFixed(4)} />
+          <DetailRow label="Post-bet implied odds" value={postBetOdds.toFixed(4)} />
+          <DetailRow
+            label="Price impact"
+            value={`${priceImpactPercent.toFixed(2)}%`}
+            tone={highPriceImpact ? "negative" : "default"}
+          />
+          {highPriceImpact && (
+            <div className="badge yellow" role="alert" style={{ padding: "8px" }}>
+              ⚠ Large stake: price impact exceeds {PRICE_IMPACT_WARNING_THRESHOLD}% — odds will shift significantly.
+            </div>
+          )}
           <DetailRow label="Gross payout" value={formatAmount(estimate.grossPayout, asset)} />
           <DetailRow
             label="Protocol fee (2%)"

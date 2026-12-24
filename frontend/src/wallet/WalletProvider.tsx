@@ -24,6 +24,8 @@ interface WalletContextValue {
   error: string | null;
   connectingId: string | null;
   availability: Record<string, boolean>;
+  walletNetwork: string | null;
+  networkMismatch: boolean;
   connect: (id: string) => Promise<boolean>;
   disconnect: () => Promise<void>;
   signTransaction: (xdr: string) => Promise<string>;
@@ -39,6 +41,16 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [availability, setAvailability] = useState<Record<string, boolean>>({});
+  const [walletNetwork, setWalletNetwork] = useState<string | null>(null);
+
+  const refreshWalletNetwork = useCallback(async () => {
+    try {
+      const result = await StellarWalletsKit.getNetwork();
+      setWalletNetwork(result.networkPassphrase ?? null);
+    } catch {
+      setWalletNetwork(null);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -76,6 +88,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         setAddress(result.address);
         setProviderId(saved);
         setStatus("connected");
+        void refreshWalletNetwork();
       } catch (cause) {
         if (cancelled) return;
         setError(`Could not reconnect to ${findWallet(saved)?.name ?? "your wallet"}. ${describeWalletError(cause)}`);
@@ -86,7 +99,16 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshWalletNetwork]);
+
+  useEffect(() => {
+    if (status !== "connected") return;
+    const onFocus = () => {
+      void refreshWalletNetwork();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [status, refreshWalletNetwork]);
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -110,6 +132,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       setProviderId(id);
       setStatus("connected");
       localStorage.setItem(STORAGE_KEY, id);
+      void refreshWalletNetwork();
       return true;
     } catch (cause) {
       setError(describeWalletError(cause));
@@ -118,7 +141,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     } finally {
       setConnectingId(null);
     }
-  }, []);
+  }, [refreshWalletNetwork]);
 
   const disconnect = useCallback(async () => {
     try {
@@ -131,6 +154,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setProviderId(null);
     setStatus("disconnected");
     setError(null);
+    setWalletNetwork(null);
   }, []);
 
   const signTransaction = useCallback(
@@ -150,6 +174,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     [address],
   );
 
+  const networkMismatch = status === "connected" && walletNetwork !== null && walletNetwork !== networkPassphrase;
+
   const value = useMemo<WalletContextValue>(
     () => ({
       address,
@@ -159,12 +185,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       error,
       connectingId,
       availability,
+      walletNetwork,
+      networkMismatch,
       connect,
       disconnect,
       signTransaction,
       clearError,
     }),
-    [address, providerId, status, error, connectingId, availability, connect, disconnect, signTransaction, clearError],
+    [address, providerId, status, error, connectingId, availability, walletNetwork, networkMismatch, connect, disconnect, signTransaction, clearError],
   );
 
   return <WalletContext.Provider value={value}>{children}</WalletContext.Provider>;

@@ -34,3 +34,6 @@ export interface Dispute {
   resolutionDeadline: string;
   timeline: DisputeTimelineEvent[];
 }
+
+/** Council wallet roster for the active dispute (#1330). */
+export type CouncilRoster = string[];

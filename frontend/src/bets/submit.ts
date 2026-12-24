@@ -31,6 +31,8 @@ export interface BetSubmission {
   selection: string;
   odds: number;
   stake: string;
+  /** Minimum acceptable odds in basis points (e.g. 9900 = 99.00%). */
+  minAcceptableOdds?: number;
 }
 
 function rpcUrl(): string {
@@ -80,6 +82,8 @@ export async function buildAndSignBet(
     throw new BetConfigError("VITE_BETTING_CONTRACT_ID is not a valid Soroban contract ID.");
   }
   const stake = parseStake(submission.stake);
+  const minAcceptableOdds =
+    submission.minAcceptableOdds ?? Math.round(submission.odds * 100);
 
   const server = getServer();
   let account;
@@ -103,7 +107,8 @@ export async function buildAndSignBet(
         nativeToScVal(submission.market, { type: "string" }),
         nativeToScVal(submission.selection, { type: "string" }),
         nativeToScVal(stake, { type: "i128" }),
-        nativeToScVal(Math.round(submission.odds * 100), { type: "u32" })
+        nativeToScVal(Math.round(submission.odds * 100), { type: "u32" }),
+        nativeToScVal(minAcceptableOdds, { type: "u32" })
       )
     )
     .setTimeout(180)

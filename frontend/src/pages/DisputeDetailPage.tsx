@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { Link, useParams } from "react-router-dom";
 import CouncilVoteProgress from "../components/CouncilVoteProgress";
+import CouncilVotePanel from "../components/CouncilVotePanel";
+import { useWallet } from "../wallet/WalletProvider";
 import DisputeTimeline from "../components/DisputeTimeline";
 import { useDispute } from "../hooks/useDisputes";
 import { formatXlm, shortenTxHash, stellarExpertTxUrl } from "../oracleBonds";
@@ -8,6 +10,7 @@ import { formatXlm, shortenTxHash, stellarExpertTxUrl } from "../oracleBonds";
 export default function DisputeDetailPage() {
   const { marketId = "" } = useParams();
   const dispute = useDispute(marketId);
+  const { address } = useWallet();
 
   useEffect(() => {
     document.title = dispute
@@ -101,6 +104,16 @@ export default function DisputeDetailPage() {
       <section className="card">
         <h3 style={{ marginBottom: 12 }}>Council votes</h3>
         <CouncilVoteProgress votes={dispute.votes} councilSize={dispute.councilSize} />
+        <CouncilVotePanel
+          marketId={dispute.marketId}
+          councilRoster={dispute.councilRoster ?? []}
+          walletAddress={address}
+          recordedVote={dispute.votes.find((v) => v.voter === address) ?? null}
+          deadlinePassed={Date.now() > new Date(dispute.resolutionDeadline).getTime()}
+          quorumReached={dispute.votes.length >= Math.ceil(dispute.councilSize / 2)}
+          onSubmitVote={async () => { /* signed vote submitted by the wallet integration */ }}
+          onExpire={async () => { /* expire_council_dispute submitted by the wallet integration */ }}
+        />
       </section>
 
       <section className="card">

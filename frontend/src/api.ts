@@ -315,16 +315,17 @@ export interface MarketUpdate {
 }
 
 /**
- * Connect to the Server-Sent Events stream for real-time market updates.
- * Eliminates 3-5s polling latency and saves bandwidth on static markets.
+ * Connect to the Server-Sent Events stream for live market updates.
+ *
+ * @param onUpdate Callback invoked when a MarketUpdate is streamed
+ * @param onError Optional error handler callback
+ * @returns Cleanup function that closes the EventSource connection
  */
-export function streamMarketUpdates(
-  marketId: string | undefined,
+export function streamMarkets(
   onUpdate: (update: MarketUpdate) => void,
   onError?: (err: Event) => void
 ): () => void {
-  const q = marketId ? `?market_id=${encodeURIComponent(marketId)}` : "";
-  const url = `${BASE}/v1/markets/stream${q}`;
+  const url = `${BASE}/stream/markets`;
   const eventSource = new EventSource(url);
 
   eventSource.onmessage = (e) => {
@@ -332,7 +333,7 @@ export function streamMarketUpdates(
       const data: MarketUpdate = JSON.parse(e.data);
       onUpdate(data);
     } catch (err) {
-      console.error("Failed to parse market update SSE frame:", err);
+      console.error("Failed to parse SSE market update:", err);
     }
   };
 
@@ -343,66 +344,4 @@ export function streamMarketUpdates(
   return () => {
     eventSource.close();
   };
-}
-export const api = {
-  distinctFunctions: () => get<string[]>("/functions"),
-  events: (params: { contract?: string; fn?: string; q?: string; page?: number }) => {
-    const q = new URLSearchParams();
-    if (params.contract) q.set("contract", params.contract);
-    if (params.fn)       q.set("fn", params.fn);
-    if (params.q)        q.set("q", params.q);
-    if (params.page)     q.set("page", String(params.page));
-    return get<EventsResponse>(`/events?${q}`);
-  },
-  event:            (seq: number)                         => get<DecodedEvent>(`/events/${seq}`),
-  contracts:        (params: { q?: string; page?: number; limit?: number }) => {
-    const q = new URLSearchParams();
-    if (params.q)       q.set("q", params.q);
-    if (params.page)    q.set("page", String(params.page));
-    if (params.limit)   q.set("limit", String(params.limit));
-    return get<ContractsResponse>(`/contracts?${q}`);
-  },
-  markets:           (params: { page?: number; limit?: number; cursor?: string } = {}) => {
-    const q = new URLSearchParams();
-    if (params.page)    q.set("page", String(params.page));
-    if (params.limit)   q.set("limit", String(params.limit));
-    if (params.cursor)  q.set("cursor", params.cursor);
-    return get<MarketsResponse>(`/markets?${q}`);
-  },
-  contract:         (id: string)                          => get<ContractMeta>(`/contracts/${id}`),
-  wallet:           (address: string, page: number = 1)   => get<WalletEventsResponse>(`/wallet/${address}?page=${page}`),
-  registerContract: (meta: ContractMeta)                  => post<{ ok: boolean }>("/contracts", meta),
-  proposedOutcome:  (id: string)                          =>
-    resilientGet<ProposedOutcome>(`/outcomes/${id}`, () => fetchOnChainOutcome(id)),
-  challengeOutcome: (id: string, payload: { challenger: string; bond: string; signed_xdr: string }) =>
-    post<ChallengeResponse>(`/outcomes/${id}/challenge`, payload),
-  finalizeOutcome: (id: string, payload: { caller: string; signed_xdr?: string }) =>
-    post<FinalizeOutcomeResponse>(`/outcomes/${id}/finalize`, payload),
-  bonds:            (address: string)                     => get<BondsResponse>(`/bonds/${address}`),
-  dispute:          (marketId: string)                    =>
-    resilientGet<DisputeDetail>(`/disputes/${marketId}`, () => fetchOnChainDispute(marketId)),
-  streamEvents,
-  streamMarketUpdates,
-};
-
-export interface ReferralParams {
-  name: string;
-  earnings: string;
-  ref: string;
-}
-
-function referralUrl(path: string, params: ReferralParams): string {
-  const url = new URL(`${BASE.replace(/\/$/, "")}${path}`, window.location.origin);
-  url.searchParams.set("name", params.name);
-  url.searchParams.set("earnings", params.earnings);
-  url.searchParams.set("ref", params.ref);
-  return url.toString();
-}
-
-export function referralShareUrl(params: ReferralParams): string {
-  return referralUrl("/og/referral", params);
-}
-
-export function referralImageUrl(params: ReferralParams): string {
-  return referralUrl("/og/referral.png", params);
 }

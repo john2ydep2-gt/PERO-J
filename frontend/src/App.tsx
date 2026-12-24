@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Routes, Route, useLocation } from "react-router-dom";
 import Nav from "./components/Nav";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -6,18 +7,59 @@ import { ToastProvider } from "./components/Toast";
 import Home from "./pages/Home";
 import MarketsPage from "./pages/MarketsPage";
 import ContractsPage from "./pages/ContractsPage";
-import ContractPage from "./pages/ContractPage";
-import WalletPage from "./pages/WalletPage";
 import EventPage from "./pages/EventPage";
 import BettingPage from "./pages/BettingPage";
 import SettingsPage from "./pages/SettingsPage";
 import ReferralsPage from "./pages/ReferralsPage";
 import ProfilePage from "./pages/ProfilePage";
-import MarketsPage from "./pages/MarketsPage";
 import MarketPage from "./pages/MarketPage";
 import DisputesPage from "./pages/DisputesPage";
-import DisputeDetailPage from "./pages/DisputeDetailPage";
 import NotFound from "./pages/NotFound";
+
+const ContractPage = lazy(() => import("./pages/ContractPage"));
+const WalletPage = lazy(() => import("./pages/WalletPage"));
+const BettingPage = lazy(() => import("./pages/BettingPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const ReferralsPage = lazy(() => import("./pages/ReferralsPage"));
+const ProfilePage = lazy(() => import("./pages/ProfilePage"));
+const DisputeDetailPage = lazy(() => import("./pages/DisputeDetailPage"));
+
+function PageSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      aria-label="Loading page"
+      style={{ minHeight: "60vh", display: "flex", flexDirection: "column", gap: 16 }}
+    >
+      <span
+        style={{
+          position: "absolute",
+          width: 1,
+          height: 1,
+          overflow: "hidden",
+          clip: "rect(0 0 0 0)",
+          whiteSpace: "nowrap",
+        }}
+      >
+        Loading…
+      </span>
+      <div
+        aria-hidden="true"
+        style={{ height: 32, width: "40%", borderRadius: 6, background: "rgba(127,127,127,0.15)" }}
+      />
+      <div
+        aria-hidden="true"
+        style={{ height: 160, width: "100%", borderRadius: 8, background: "rgba(127,127,127,0.1)" }}
+      />
+      <div
+        aria-hidden="true"
+        style={{ height: 160, width: "100%", borderRadius: 8, background: "rgba(127,127,127,0.1)" }}
+      />
+    </div>
+  );
+}
 
 export default function App() {
   const location = useLocation();
@@ -26,9 +68,10 @@ export default function App() {
 
 
     <div className="app">
+      <a className="skip-link" href="#main-content">Skip to main content</a>
       <Nav />
       <ErrorBoundary resetKey={location.pathname}>
-        <main style={{ maxWidth: 1100, margin: "0 auto", padding: "24px 16px" }}>
+        <main id="main-content" tabIndex={-1} style={{ maxWidth: 1100, margin: "0 auto", padding: "24px 16px" }}>
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/markets" element={<MarketsPage />} />

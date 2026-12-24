@@ -1,4 +1,3 @@
-
 import { useState, useEffect, useRef, useCallback } from "react";
 import { streamMarketUpdates, MarketUpdate } from "./api";
 
@@ -106,13 +105,31 @@ function extractBet(update: MarketUpdate): MarketBet | null {
   return raw as MarketBet;
 }
 
+function computeBackoffDelay(attempt: number): number {
+  const base = Math.min(
+    INITIAL_RECONNECT_DELAY * Math.pow(2, attempt),
+    MAX_RECONNECT_DELAY
+  );
+  // Full jitter: randomize between 50% and 100% of the capped delay.
+  const jitter = 0.5 + Math.random() * 0.5;
+  return Math.round(base * jitter);
+}
+
+function isPaused(): boolean {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  if (typeof document !== "undefined" && document.hidden === true) return true;
+  return false;
+}
+
 /**
  * Live market updates hook backed by Server-Sent Events.
  *
  * Streams incoming bets, pool balance shifts, and odds changes directly into
- * React state, reconnecting with exponential backoff (1s, 2s, 4s ... capped at
- * 30s) if the connection drops. Exposes `oddsDirection` so the UI can animate
- * odds changes (green for increases, red for decreases).
+ * React state, reconnecting with jittered exponential backoff (1s, 2s, 4s ...
+ * capped at 30s) if the connection drops. Reconnection is paused while the
+ * browser is offline or the tab is hidden, and resumes immediately when the
+ * tab becomes visible or connectivity returns. Exposes `oddsDirection` so the
+ * UI can animate odds changes (green for increases, red for decreases).
  */
 export function useMarketLiveUpdates(marketId?: string) {
   const [odds, setOdds] = useState<Record<string, number>>({});
@@ -127,6 +144,8 @@ export function useMarketLiveUpdates(marketId?: string) {
   const reconnectAttemptRef = useRef(0);
   const unmountedRef = useRef(false);
   const unsubRef = useRef<(() => void) | null>(null);
+  const lastEventIdRef = useRef<string | null>(null);
+  const connectRef = useRef<(() => void) | null>(null);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -186,6 +205,7 @@ export function useMarketLiveUpdates(marketId?: string) {
 
     unmountedRef.current = false;
     reconnectAttemptRef.current = 0;
+    lastEventIdRef.current = null;
 
     const connect = () => {
       if (unmountedRef.current) return;
@@ -197,6 +217,10 @@ export function useMarketLiveUpdates(marketId?: string) {
         (update) => {
           if (unmountedRef.current) return;
           reconnectAttemptRef.current = 0;
+          const eventId = (update as Record<string, unknown>).id;
+          if (typeof eventId === "string" && eventId.length > 0) {
+            lastEventIdRef.current = eventId;
+          }
           handleUpdate(update);
         },
         () => {
@@ -204,38 +228,59 @@ export function useMarketLiveUpdates(marketId?: string) {
           setConnected(false);
           setError("Market stream disconnected. Reconnecting...");
 
+          if (isPaused()) {
+            // Defer reconnection until the tab is visible and online again.
+            clearReconnectTimer();
+            return;
+          }
+
           const attempt = reconnectAttemptRef.current;
-          const delay = Math.min(
-            INITIAL_RECONNECT_DELAY * Math.pow(2, attempt),
-            MAX_RECONNECT_DELAY
-          );
+          const delay = computeBackoffDelay(attempt);
           reconnectAttemptRef.current = attempt + 1;
 
           clearReconnectTimer();
           reconnectTimerRef.current = setTimeout(() => {
             reconnectTimerRef.current = null;
             if (unmountedRef.current) return;
+            if (isPaused()) return;
             if (unsubRef.current) {
               unsubRef.current();
               unsubRef.current = null;
             }
             connect();
           }, delay);
-        }
+        },
+        lastEventIdRef.current ?? undefined
       );
 
       unsubRef.current = unsub;
     };
 
+    connectRef.current = connect;
+
+    const handleResume = () => {
+      if (unmountedRef.current) return;
+      if (isPaused()) return;
+      if (reconnectTimerRef.current !== null) return;
+      if (unsubRef.current) return;
+      connect();
+    };
+
+    window.addEventListener("online", handleResume);
+    document.addEventListener("visibilitychange", handleResume);
+
     connect();
 
     return () => {
       unmountedRef.current = true;
+      window.removeEventListener("online", handleResume);
+      document.removeEventListener("visibilitychange", handleResume);
       clearReconnectTimer();
       if (unsubRef.current) {
         unsubRef.current();
         unsubRef.current = null;
       }
+      connectRef.current = null;
       setConnected(false);
     };
   }, [marketId, handleUpdate, clearReconnectTimer]);
@@ -249,4 +294,3 @@ export function useMarketLiveUpdates(marketId?: string) {
     error,
   };
 }
-
