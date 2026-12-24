@@ -1,8 +1,8 @@
 #![no_std]
 mod cooldown;
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error, vec, Address, Env,
-    IntoVal, Symbol,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, vec,
+    Address, BytesN, Env, IntoVal, Symbol,
 };
 
 const WELCOME_POINTS: u32 = 5;
@@ -82,6 +82,20 @@ impl ReferralRegistry {
         s.set(&DataKey::BalanceToken, &balance_token);
         s.set(&DataKey::MinBalance, &min_balance);
         s.set(&DataKey::Cooldown, &cooldown_secs);
+    }
+
+    /// Upgrade the contract WASM to `new_wasm_hash` (admin only).
+    pub fn upgrade(env: Env, admin: Address, new_wasm_hash: BytesN<32>) {
+        admin.require_auth();
+        let stored: Address = get(&env, &DataKey::Admin);
+        if admin != stored {
+            panic_with_error!(&env, Error::Unauthorized);
+        }
+        env.events().publish(
+            (symbol_short!("upgrade"),),
+            (new_wasm_hash.clone(), admin),
+        );
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
     }
 
     /// Registration requires a non-zero (>= min) XLM balance. No reward is paid here.
@@ -211,5 +225,59 @@ impl ReferralRegistry {
     /// render the remaining countdown when `CooldownActive` is returned.
     pub fn get_cooldown(env: Env) -> u64 {
         get(&env, &DataKey::Cooldown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::{
+        testutils::{Address as _, Events as _},
+        IntoVal, TryFromVal,
+    };
+
+    fn setup() -> (Env, ReferralRegistryClient<'static>, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let id = env.register_contract(None, ReferralRegistry);
+        let client = ReferralRegistryClient::new(&env, &id);
+        let admin = Address::generate(&env);
+        client.init(
+            &admin,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            &Address::generate(&env),
+            &0i128,
+            &0u64,
+        );
+        (env, client, admin)
+    }
+
+    #[test]
+    fn test_upgrade_requires_admin() {
+        let (env, client, _admin) = setup();
+        let attacker = Address::generate(&env);
+        let hash = BytesN::from_array(&env, &[81u8; 32]);
+        assert_eq!(
+            client.try_upgrade(&attacker, &hash),
+            Err(Ok(soroban_sdk::Error::from_contract_error(
+                Error::Unauthorized as u32
+            )))
+        );
+    }
+
+    #[test]
+    fn test_upgrade_emits_event() {
+        let (env, client, admin) = setup();
+        let mock_wasm = [0u8; 0];
+        let hash = env.deployer().upload_contract_wasm(mock_wasm.as_slice());
+        client.upgrade(&admin, &hash);
+
+        let (_, topics, data) = env.events().all().last().unwrap();
+        assert_eq!(topics, (symbol_short!("upgrade"),).into_val(&env));
+        let (emitted_hash, emitted_admin): (BytesN<32>, Address) =
+            TryFromVal::try_from_val(&env, &data).unwrap();
+        assert_eq!(emitted_hash, hash);
+        assert_eq!(emitted_admin, admin);
     }
 }

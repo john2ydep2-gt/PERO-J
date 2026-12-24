@@ -2,7 +2,7 @@
 mod events;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, vec,
-    Address, Env, IntoVal, String, Symbol,
+    Address, BytesN, Env, IntoVal, String, Symbol,
 };
 
 #[contracterror]
@@ -411,6 +411,16 @@ impl MarketContract {
     pub fn unpause(env: Env, admin: Address) {
         require_admin(&env, &admin);
         env.storage().instance().set(&DataKey::IsPaused, &false);
+    }
+
+    /// Upgrade the contract WASM to `new_wasm_hash` (admin only).
+    pub fn upgrade(env: Env, admin: Address, new_wasm_hash: BytesN<32>) {
+        require_admin(&env, &admin);
+        env.events().publish(
+            (symbol_short!("upgrade"),),
+            (new_wasm_hash.clone(), admin),
+        );
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
     }
 
     pub fn set_oracle_config(env: Env, admin: Address, config: OracleConfig) {
@@ -826,7 +836,10 @@ impl MarketContract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::{
+        testutils::{Address as _, Events as _, Ledger as _},
+        IntoVal, TryFromVal,
+    };
 
     fn setup() -> (Env, MarketContractClient<'static>, Address, Address) {
         let env = Env::default();
@@ -1145,5 +1158,33 @@ mod tests {
         );
         c.unpause(&admin);
         assert_eq!(c.finalize_outcome(), MarketStatus::ResolvedYes);
+    }
+
+    #[test]
+    fn test_upgrade_requires_admin() {
+        let (env, c, _admin, _token) = setup();
+        let attacker = Address::generate(&env);
+        let hash = BytesN::from_array(&env, &[61u8; 32]);
+        assert_eq!(
+            c.try_upgrade(&attacker, &hash),
+            Err(Ok(soroban_sdk::Error::from_contract_error(
+                Error::Unauthorized as u32
+            )))
+        );
+    }
+
+    #[test]
+    fn test_upgrade_emits_event() {
+        let (env, c, admin, _token) = setup();
+        let mock_wasm = [0u8; 0];
+        let hash = env.deployer().upload_contract_wasm(mock_wasm.as_slice());
+        c.upgrade(&admin, &hash);
+
+        let (_, topics, data) = env.events().all().last().unwrap();
+        assert_eq!(topics, (symbol_short!("upgrade"),).into_val(&env));
+        let (emitted_hash, emitted_admin): (BytesN<32>, Address) =
+            TryFromVal::try_from_val(&env, &data).unwrap();
+        assert_eq!(emitted_hash, hash);
+        assert_eq!(emitted_admin, admin);
     }
 }

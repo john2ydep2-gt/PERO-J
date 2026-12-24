@@ -73,6 +73,7 @@ stellar contract invoke \
   --source <testnet-admin> \
   --network testnet \
   -- upgrade \
+  --admin <TESTNET_ADMIN_ADDRESS> \
   --new_wasm_hash <WASM_HASH_FROM_UPLOAD>
 ```
 
@@ -133,6 +134,7 @@ stellar contract invoke \
   --source <mainnet-admin> \
   --network mainnet \
   -- upgrade \
+  --admin <MAINNET_ADMIN_ADDRESS> \
   --new_wasm_hash <WASM_HASH_FROM_UPLOAD>
 ```
 
@@ -181,6 +183,7 @@ known-good WASM hash via the same multi-sig admin path.
      --source <mainnet-admin> \
      --network mainnet \
      -- upgrade \
+     --admin <MAINNET_ADMIN_ADDRESS> \
      --new_wasm_hash <PREVIOUS_KNOWN_GOOD_WASM_HASH>
    ```
 

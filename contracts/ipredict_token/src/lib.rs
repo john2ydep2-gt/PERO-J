@@ -1,6 +1,7 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env, Map,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, Address,
+    BytesN, Env, Map,
 };
 
 #[contracterror]
@@ -69,6 +70,19 @@ impl IPredictToken {
         }
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::TotalSupply, &0i128);
+    }
+
+    /// Upgrade the contract WASM to `new_wasm_hash` (admin only).
+    pub fn upgrade(env: Env, admin: Address, new_wasm_hash: BytesN<32>) {
+        admin.require_auth();
+        if admin != crate::admin(&env) {
+            panic_with_error!(&env, Error::Unauthorized);
+        }
+        env.events().publish(
+            (symbol_short!("upgrade"),),
+            (new_wasm_hash.clone(), admin),
+        );
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
     }
 
     pub fn add_minter(env: Env, admin_addr: Address, minter: Address) {
@@ -145,7 +159,10 @@ impl IPredictToken {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::{
+        testutils::{Address as _, Events as _},
+        IntoVal, TryFromVal,
+    };
 
     fn setup() -> (Env, IPredictTokenClient<'static>, Address) {
         let env = Env::default();
@@ -177,5 +194,33 @@ mod tests {
         let (env, c, _) = setup();
         let other = Address::generate(&env);
         assert!(c.try_add_minter(&other, &other).is_err());
+    }
+
+    #[test]
+    fn test_upgrade_requires_admin() {
+        let (env, c, _) = setup();
+        let attacker = Address::generate(&env);
+        let hash = BytesN::from_array(&env, &[71u8; 32]);
+        assert_eq!(
+            c.try_upgrade(&attacker, &hash),
+            Err(Ok(soroban_sdk::Error::from_contract_error(
+                Error::Unauthorized as u32
+            )))
+        );
+    }
+
+    #[test]
+    fn test_upgrade_emits_event() {
+        let (env, c, admin) = setup();
+        let mock_wasm = [0u8; 0];
+        let hash = env.deployer().upload_contract_wasm(mock_wasm.as_slice());
+        c.upgrade(&admin, &hash);
+
+        let (_, topics, data) = env.events().all().last().unwrap();
+        assert_eq!(topics, (symbol_short!("upgrade"),).into_val(&env));
+        let (emitted_hash, emitted_admin): (BytesN<32>, Address) =
+            TryFromVal::try_from_val(&env, &data).unwrap();
+        assert_eq!(emitted_hash, hash);
+        assert_eq!(emitted_admin, admin);
     }
 }

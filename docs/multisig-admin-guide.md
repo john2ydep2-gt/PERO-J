@@ -62,14 +62,14 @@ Expected response:
 ## 4. Operator Signing Workflow
 
 ### Step 1: Draft Transaction Envelope (Initiator)
-The initiating operator builds the Soroban transaction (e.g. `upgrade(new_wasm_hash)` or `withdraw_fees(token, to, amount)`) with source account set to the multi-sig admin address and sequence number bumped. The unsigned transaction is exported as base64 XDR:
+The initiating operator builds the Soroban transaction (e.g. `upgrade(admin, new_wasm_hash)` or `withdraw_fees(token, to, amount)`) with source account set to the multi-sig admin address and sequence number bumped. The unsigned transaction is exported as base64 XDR:
 
 ```bash
 soroban contract invoke \
   --id "$CONTRACT_ID" \
   --source-account "$ADMIN_ACCOUNT_ID" \
   --build-only \
-  -- upgrade --new_wasm_hash "$NEW_WASM_HASH" > unsigned_upgrade.xdr
+  -- upgrade --admin "$ADMIN_ACCOUNT_ID" --new_wasm_hash "$NEW_WASM_HASH" > unsigned_upgrade.xdr
 ```
 
 ### Step 2: Review & Sign (Signers 1, 2, 3)
