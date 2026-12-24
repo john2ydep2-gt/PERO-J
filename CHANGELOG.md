@@ -263,6 +263,24 @@ Closes [#1324](../../issues/1324)
   Closes [#1341](../../issues/1341)
 
 
+- Add HTTP timeout, status check, and jittered retry to fetchLedgerHashes in reorg.js ([`5d661c5`](../../commit/5d661c59a64a1af665fa6deb651d8aaecff29895))
+
+- Add fetchLedgerHashes with AbortSignal.timeout (default 10 s) so hung
+    RPC endpoints abort cleanly instead of stalling indefinitely.
+  - Check res.ok before calling res.json(); non-2xx responses throw HttpError
+    with the HTTP status code, avoiding opaque parse errors on HTML bodies.
+  - Throw LedgerPrunedError (no retry) for JSON-RPC -32600 so callers can
+    narrow the requested ledger window instead of crashing the reorg check.
+  - Apply jittered exponential back-off between retries to reduce
+    thundering-herd pressure when multiple indexer instances restart.
+  - Add detectReorg() helper that compares RPC hashes against DB entries and
+    returns the first forked sequence number, or null on no fork / pruned range.
+  - Add 17 unit tests covering timeout, retry-then-succeed, HTTP 502/404,
+    LedgerPrunedError, successful fetch, and fork detection.
+
+  Closes [#1339](../../issues/1339)
+
+
 - [#1207](../../issues/1207) security: add input sanitization and length limits on market ([`2fc32ab`](../../commit/2fc32abbc58e9b76ba1774d0305908af7c8df3da))
 
 Closes [#1207](../../issues/1207)
@@ -302,6 +320,8 @@ Closes [#1201](../../issues/1201)
 
 Closes [#1200](../../issues/1200)
 
+
+- [#818](../../issues/818) make database connection pool size configurable via DATABASE_POOL_SIZE ([`91ac58f`](../../commit/91ac58f14f1b1efa80b82caafc2992d092690d45))
 
 - Harden staging deployment workflow ([`2e3ce9b`](../../commit/2e3ce9bc53f1ec9ed86a2fca572d6cdf549cce0a))
 
@@ -406,26 +426,6 @@ Closes [#993](../../issues/993)
   Closes [#1030](../../issues/1030)
   Closes [#1034](../../issues/1034)
 
-
-- Add HTTP timeout, status check, and jittered retry to fetchLedgerHashes in reorg.js ([`5d661c5`](../../commit/5d661c59a64a1af665fa6deb651d8aaecff29895))
-
-- Add fetchLedgerHashes with AbortSignal.timeout (default 10 s) so hung
-    RPC endpoints abort cleanly instead of stalling indefinitely.
-  - Check res.ok before calling res.json(); non-2xx responses throw HttpError
-    with the HTTP status code, avoiding opaque parse errors on HTML bodies.
-  - Throw LedgerPrunedError (no retry) for JSON-RPC -32600 so callers can
-    narrow the requested ledger window instead of crashing the reorg check.
-  - Apply jittered exponential back-off between retries to reduce
-    thundering-herd pressure when multiple indexer instances restart.
-  - Add detectReorg() helper that compares RPC hashes against DB entries and
-    returns the first forked sequence number, or null on no fork / pruned range.
-  - Add 17 unit tests covering timeout, retry-then-succeed, HTTP 502/404,
-    LedgerPrunedError, successful fetch, and fork detection.
-
-  Closes [#1339](../../issues/1339)
-
-
-- [#818](../../issues/818) make database connection pool size configurable via DATABASE_POOL_SIZE ([`91ac58f`](../../commit/91ac58f14f1b1efa80b82caafc2992d092690d45))
 
 - [#747](../../issues/747) `get_events()` must cap `limit` to prevent CPU exhaustion ([`58139bf`](../../commit/58139bfb29c0e0cddc1af6f34af9566a4ccb5a11))
 
@@ -1393,6 +1393,8 @@ Closes [#1385](../../issues/1385)
 
 ### Documentation
 
+- Auto-update CHANGELOG.md [skip ci] ([`1153faa`](../../commit/1153faa751d3ad549064df1d2cbed831cf229c54))
+
 - Auto-update CHANGELOG.md [skip ci] ([`258b09e`](../../commit/258b09e787ebdff2f82913b14562e7b6923757e5))
 
 - Auto-update CHANGELOG.md [skip ci] ([`9720c76`](../../commit/9720c767e025a60be6fd5734edb2291d0a70ef85))
@@ -1484,6 +1486,8 @@ Closes [#1385](../../issues/1385)
     with no content not already captured in CHANGELOG.md and docs/backup.md;
     all relative links in new/modified files verified
 
+
+- Auto-update CHANGELOG.md [skip ci] ([`2bc7b53`](../../commit/2bc7b53ba86e7a7a1689439ced05caeb2adc9ccd))
 
 - Auto-update CHANGELOG.md [skip ci] ([`ed7d5eb`](../../commit/ed7d5eb1acb88489d0caa551092eb4c7f8d31a6a))
 
@@ -1678,8 +1682,6 @@ Closes [#1195](../../issues/1195)
 - Auto-update CHANGELOG.md [skip ci] ([`dbc88a1`](../../commit/dbc88a16b9a22db110cef890e8ff377aa262f53c))
 
 - Auto-update CHANGELOG.md [skip ci] ([`861b291`](../../commit/861b29193901a0dd8da9ef533e52d9dc133c241d))
-
-- Auto-update CHANGELOG.md [skip ci] ([`2bc7b53`](../../commit/2bc7b53ba86e7a7a1689439ced05caeb2adc9ccd))
 
 - Auto-update CHANGELOG.md [skip ci] ([`4f33da4`](../../commit/4f33da42706c10acafb4e1a6c6e4ba0843430220))
 
