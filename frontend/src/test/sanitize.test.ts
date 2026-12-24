@@ -25,6 +25,26 @@ describe("Input Sanitization and Length Limits", () => {
       expect(stripHtml("javascript:alert(1)")).toBe("alert(1)");
       expect(stripHtml("data:text/html,<script>evil()</script>")).toBe("text/html,");
     });
+
+    it("neutralizes nested protocol bypass payloads", () => {
+      expect(stripHtml("javajavascript:script:alert(1)")).toBe("alert(1)");
+      expect(stripHtml("javajavascript:script:alert(1)")).not.toContain("javascript:");
+      expect(stripHtml("jajavascript:vascript:alert(1)")).toBe("alert(1)");
+      expect(stripHtml("java\nscript:alert(1)")).toBe("alert(1)");
+      expect(stripHtml("vbscript:msgbox(1)")).toBe("msgbox(1)");
+    });
+
+    it("neutralizes nested and malformed script tags", () => {
+      for (const payload of [
+        "<scr<script>ipt>",
+        "<scr<script>ipt>alert(1)</script>",
+        "<scr<script>ipt>alert(1)</scr<script>ipt>",
+      ]) {
+        const cleaned = stripHtml(payload);
+        expect(cleaned).not.toMatch(/[<>]/);
+        expect(cleaned).not.toContain("script");
+      }
+    });
   });
 
   describe("sanitizeInput", () => {
@@ -39,9 +59,11 @@ describe("Input Sanitization and Length Limits", () => {
       expect(isValidMarketUrl("http://example.com/evidence")).toBe(true);
     });
 
-    it("rejects javascript: and data: URLs", () => {
+    it("rejects javascript:, data:, and vbscript: URLs", () => {
       expect(isValidMarketUrl("javascript:alert(1)")).toBe(false);
       expect(isValidMarketUrl("data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==")).toBe(false);
+      expect(isValidMarketUrl("vbscript:msgbox(1)")).toBe(false);
+      expect(isValidMarketUrl("  JaVaScRiPt:alert(1)  ")).toBe(false);
     });
 
     it("rejects empty, invalid, or oversized URLs", () => {

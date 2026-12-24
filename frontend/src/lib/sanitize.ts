@@ -7,18 +7,35 @@ export const MAX_TITLE_LEN = 160;
 export const MAX_DESCRIPTION_LEN = 1000;
 export const MAX_URL_LEN = 256;
 
+const DANGEROUS_ELEMENTS =
+  /<\s*(script|style|iframe|object|embed|template|noscript|svg|math)\b[\s\S]*?<\s*\/\s*\1\s*>/gi;
+const HTML_TAG = /<[^>]*>/g;
+const ANGLE_BRACKETS = /[<>]/g;
+const DANGEROUS_SCHEMES = [
+  /j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t\s*:/gi,
+  /v\s*b\s*s\s*c\s*r\s*i\s*p\s*t\s*:/gi,
+  /d\s*a\s*t\s*a\s*:/gi,
+];
+
 /**
  * Strip all HTML tags, script elements, and dangerous protocols from user-supplied strings.
- * Acts as a lightweight, zero-dependency sanitizer for frontend input and display rendering.
+ * Uses iterative sanitization so nested/malformed payloads cannot reassemble themselves.
  */
 export function stripHtml(input: string): string {
   if (typeof input !== "string") return "";
-  return input
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
-    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/javascript:/gi, "")
-    .replace(/data:/gi, "");
+
+  let output = input;
+  let previous = "";
+  while (output !== previous) {
+    previous = output;
+    output = output.replace(DANGEROUS_ELEMENTS, "");
+    output = output.replace(HTML_TAG, "");
+    output = output.replace(ANGLE_BRACKETS, "");
+    for (const scheme of DANGEROUS_SCHEMES) {
+      output = output.replace(scheme, "");
+    }
+  }
+  return output;
 }
 
 /**

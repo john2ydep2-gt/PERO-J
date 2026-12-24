@@ -62,6 +62,38 @@ describe("DisputeDetailPage", () => {
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "4");
   });
 
+  it("renders unsafe evidence URLs as inert text instead of links", () => {
+    writeDispute({
+      ...disputes[0],
+      evidenceLinks: [
+        { label: "Safe evidence", url: "https://example.com/evidence" },
+        { label: "JS evidence", url: "javascript:alert(1)" },
+        { label: "Data evidence", url: "data:text/html,<script>alert(1)</script>" },
+        { label: "VBS evidence", url: "vbscript:msgbox(1)" },
+      ],
+    });
+
+    const { container } = renderDispute();
+
+    expect(screen.getByRole("link", { name: /Safe evidence/ })).toHaveAttribute(
+      "href",
+      "https://example.com/evidence"
+    );
+    expect(screen.queryByRole("link", { name: /JS evidence/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Data evidence/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /VBS evidence/ })).not.toBeInTheDocument();
+    expect(screen.getByText("JS evidence")).toBeInTheDocument();
+    expect(screen.getByText("Data evidence")).toBeInTheDocument();
+    expect(screen.getByText("VBS evidence")).toBeInTheDocument();
+
+    const hrefs = Array.from(container.querySelectorAll("a")).map((anchor) =>
+      anchor.getAttribute("href")
+    );
+    expect(
+      hrefs.every((href) => href === null || !/^(javascript|data|vbscript):/i.test(href))
+    ).toBe(true);
+  });
+
   it("shows a not-found state for unknown market ids", () => {
     render(
       <MemoryRouter initialEntries={["/disputes/unknown"]}>

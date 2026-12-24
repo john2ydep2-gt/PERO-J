@@ -6,6 +6,7 @@ import { useWallet } from "../wallet/WalletProvider";
 import DisputeTimeline from "../components/DisputeTimeline";
 import { useDispute } from "../hooks/useDisputes";
 import { formatXlm, shortenTxHash, stellarExpertTxUrl } from "../oracleBonds";
+import { isValidMarketUrl } from "../lib/sanitize";
 
 export default function DisputeDetailPage() {
   const { marketId = "" } = useParams();
@@ -121,9 +122,13 @@ export default function DisputeDetailPage() {
         <ul className="evidence-list">
           {evidence.map((link) => (
             <li key={`${link.label}-${link.url}`}>
-              <a href={link.url} target="_blank" rel="noopener noreferrer">
-                {link.label} ↗
-              </a>
+              {isValidMarketUrl(link.url) ? (
+                <a href={link.url} target="_blank" rel="noopener noreferrer">
+                  {link.label} ↗
+                </a>
+              ) : (
+                <span>{link.label}</span>
+              )}
             </li>
           ))}
         </ul>

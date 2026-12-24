@@ -1,36 +1,13 @@
 import { useState } from 'react';
+import {
+  MAX_DESCRIPTION_LEN,
+  MAX_TITLE_LEN,
+  isValidMarketUrl,
+  sanitizeInput,
+} from '../lib/sanitize';
 
-export const MAX_TITLE_LENGTH = 160;
-export const MAX_DESCRIPTION_LENGTH = 1000;
-
-const ALLOWED_URL_PROTOCOLS = ['http:', 'https:'];
-
-/**
- * Strip HTML tags and dangerous characters from user-provided market content.
- * Prevents stored XSS when titles/descriptions are rendered by clients.
- */
-export function sanitizeText(input: string): string {
-  if (typeof input !== 'string') return '';
-  return input
-    .replace(/<[^>]*>/g, '')
-    .replace(/[<>]/g, '')
-    .replace(/javascript:/gi, '')
-    .replace(/on\w+\s*=/gi, '')
-    .trim();
-}
-
-/**
- * Validate an external evidence/source URL. Only absolute http(s) URLs pass.
- */
-export function isValidEvidenceUrl(input: string): boolean {
-  if (!input) return false;
-  try {
-    const url = new URL(input.trim());
-    return ALLOWED_URL_PROTOCOLS.includes(url.protocol);
-  } catch {
-    return false;
-  }
-}
+export const MAX_TITLE_LENGTH = MAX_TITLE_LEN;
+export const MAX_DESCRIPTION_LENGTH = MAX_DESCRIPTION_LEN;
 
 export interface CreateMarketPayload {
   title: string;
@@ -53,8 +30,8 @@ export default function CreateMarket({ onSubmit }: CreateMarketProps) {
     event.preventDefault();
     setError(null);
 
-    const cleanTitle = sanitizeText(title);
-    const cleanDescription = sanitizeText(description);
+    const cleanTitle = sanitizeInput(title);
+    const cleanDescription = sanitizeInput(description);
     const cleanUrl = sourceUrl.trim();
 
     if (!cleanTitle) {
@@ -69,7 +46,7 @@ export default function CreateMarket({ onSubmit }: CreateMarketProps) {
       setError(`Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer.`);
       return;
     }
-    if (cleanUrl && !isValidEvidenceUrl(cleanUrl)) {
+    if (cleanUrl && !isValidMarketUrl(cleanUrl)) {
       setError('Source URL must be a valid http(s) URL.');
       return;
     }
