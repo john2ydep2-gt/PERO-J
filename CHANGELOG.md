@@ -8,6 +8,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Bug Fixes
 
+- Enforce registered_by == caller and use checked arithmetic ([`f5a5be7`](../../commit/f5a5be71aa4c785430fedf4dd6b36f3caa7bbb1a))
+
+Closes [#1282](../../issues/1282), Closes [#1285](../../issues/1285)
+
+
+- Validate evidence links and harden sanitization ([#1316](../../issues/1316)) ([`616633c`](../../commit/616633c7339c8eb8cf3841ebed994eba74a92774))
+
+- Build real Soroban transaction in RPC fallback ([#1315](../../issues/1315)) ([`6761d07`](../../commit/6761d076bdab716ba37b605d97bd28b9393320cd))
+
 - Accessible sortable tables ([#1331](../../issues/1331)) ([`ff907ee`](../../commit/ff907ee20b7f1db86d19fdfd9c9f254ada58a40e))
 
 - Gate challenge action by state and add bet slip to market page ([`5572931`](../../commit/557293163f1ca5b1b31800d2881757b18e205bb3))
@@ -1392,6 +1401,8 @@ Closes [#1385](../../issues/1385)
 
 
 ### Documentation
+
+- Auto-update CHANGELOG.md [skip ci] ([`6fa52f9`](../../commit/6fa52f99e6d6f36cc4cdc698b49da5896b82b528))
 
 - Auto-update CHANGELOG.md [skip ci] ([`1153faa`](../../commit/1153faa751d3ad549064df1d2cbed831cf229c54))
 
@@ -2927,6 +2938,28 @@ Closes [#988](../../issues/988)
 
 
 ### Refactoring
+
+- Audit and document ExplorerContract boundary for place_bet / pool logic ([`ab90664`](../../commit/ab906649fc3f55a7b7066249f30749a777cd9276))
+
+Closes [#1288](../../issues/1288)
+
+  Audit findings across tests/, frontend/, indexer/, and scripts/:
+  - No callers of ExplorerContract::place_bet, get_odds, get_pool, or
+    MarketPool exist anywhere outside contracts/ — the concern was never
+    introduced into the broader codebase.
+
+  Changes to prevent future regression:
+  - Add contracts/market/README.md documenting MarketContract as the
+    single authority for betting, odds, escrow, and market lifecycle.
+    Explicitly states ExplorerContract will never carry these entry points.
+  - Extend tests/integration/rust/src/lib.rs module doc with a contract
+    boundary note (issue [#1288](../../issues/1288)/[#1289](../../issues/1289)) so integration-test authors know to
+    target MarketContract for any market operation stubs.
+
+  All prediction market betting and odds calculations live exclusively in
+  contracts/market; ExplorerContract focuses on ABI registry, decoded
+  event log, indexer allowlist, and council config
+
 
 - Remove duplicate parimutuel place_bet pool logic from ExplorerContract ([`0aeea37`](../../commit/0aeea3717a378bf9059eaf973022db2d2d646c97))
 
