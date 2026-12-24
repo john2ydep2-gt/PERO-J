@@ -303,8 +303,6 @@ Closes [#1201](../../issues/1201)
 Closes [#1200](../../issues/1200)
 
 
-- [#818](../../issues/818) make database connection pool size configurable via DATABASE_POOL_SIZE ([`91ac58f`](../../commit/91ac58f14f1b1efa80b82caafc2992d092690d45))
-
 - Harden staging deployment workflow ([`2e3ce9b`](../../commit/2e3ce9bc53f1ec9ed86a2fca572d6cdf549cce0a))
 
 - Sanitize query params and validate sort fields ([#1153](../../issues/1153)) ([`3892704`](../../commit/38927049dba2c3f58f349c7d151299073473a614))
@@ -408,6 +406,26 @@ Closes [#993](../../issues/993)
   Closes [#1030](../../issues/1030)
   Closes [#1034](../../issues/1034)
 
+
+- Add HTTP timeout, status check, and jittered retry to fetchLedgerHashes in reorg.js ([`5d661c5`](../../commit/5d661c59a64a1af665fa6deb651d8aaecff29895))
+
+- Add fetchLedgerHashes with AbortSignal.timeout (default 10 s) so hung
+    RPC endpoints abort cleanly instead of stalling indefinitely.
+  - Check res.ok before calling res.json(); non-2xx responses throw HttpError
+    with the HTTP status code, avoiding opaque parse errors on HTML bodies.
+  - Throw LedgerPrunedError (no retry) for JSON-RPC -32600 so callers can
+    narrow the requested ledger window instead of crashing the reorg check.
+  - Apply jittered exponential back-off between retries to reduce
+    thundering-herd pressure when multiple indexer instances restart.
+  - Add detectReorg() helper that compares RPC hashes against DB entries and
+    returns the first forked sequence number, or null on no fork / pruned range.
+  - Add 17 unit tests covering timeout, retry-then-succeed, HTTP 502/404,
+    LedgerPrunedError, successful fetch, and fork detection.
+
+  Closes [#1339](../../issues/1339)
+
+
+- [#818](../../issues/818) make database connection pool size configurable via DATABASE_POOL_SIZE ([`91ac58f`](../../commit/91ac58f14f1b1efa80b82caafc2992d092690d45))
 
 - [#747](../../issues/747) `get_events()` must cap `limit` to prevent CPU exhaustion ([`58139bf`](../../commit/58139bfb29c0e0cddc1af6f34af9566a4ccb5a11))
 
@@ -1375,6 +1393,8 @@ Closes [#1385](../../issues/1385)
 
 ### Documentation
 
+- Auto-update CHANGELOG.md [skip ci] ([`258b09e`](../../commit/258b09e787ebdff2f82913b14562e7b6923757e5))
+
 - Auto-update CHANGELOG.md [skip ci] ([`9720c76`](../../commit/9720c767e025a60be6fd5734edb2291d0a70ef85))
 
 - Auto-update CHANGELOG.md [skip ci] ([`4ace2eb`](../../commit/4ace2ebba34e363658b704dad90f07d5e5d8f7c0))
@@ -1436,8 +1456,6 @@ Closes [#1385](../../issues/1385)
 - Auto-update CHANGELOG.md [skip ci] ([`f0df2e5`](../../commit/f0df2e57484a7099b2f969edb7afad5e702f3352))
 
 - Auto-update CHANGELOG.md [skip ci] ([`f99a2b6`](../../commit/f99a2b698f25598f3ffdfff68cc83766cb0f1620))
-
-- Auto-update CHANGELOG.md [skip ci] ([`2bc7b53`](../../commit/2bc7b53ba86e7a7a1689439ced05caeb2adc9ccd))
 
 - Create Mainnet launch checklist and clean up stale root PR files ([`1bdb85e`](../../commit/1bdb85e81a91c389c7281464972f655f6bd6d17d))
 
@@ -1660,6 +1678,8 @@ Closes [#1195](../../issues/1195)
 - Auto-update CHANGELOG.md [skip ci] ([`dbc88a1`](../../commit/dbc88a16b9a22db110cef890e8ff377aa262f53c))
 
 - Auto-update CHANGELOG.md [skip ci] ([`861b291`](../../commit/861b29193901a0dd8da9ef533e52d9dc133c241d))
+
+- Auto-update CHANGELOG.md [skip ci] ([`2bc7b53`](../../commit/2bc7b53ba86e7a7a1689439ced05caeb2adc9ccd))
 
 - Auto-update CHANGELOG.md [skip ci] ([`4f33da4`](../../commit/4f33da42706c10acafb4e1a6c6e4ba0843430220))
 
