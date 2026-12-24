@@ -569,11 +569,7 @@ impl MarketContract {
         let council_deadline = env.ledger().timestamp() + COUNCIL_WINDOW_SECS;
         env.storage().persistent().set(
             &DataKey::Dispute,
-            &DisputeRecord {
-                challenger,
-                bond,
-                council_deadline,
-            },
+            &DisputeRecord { challenger, bond, council_deadline },
         );
     }
 

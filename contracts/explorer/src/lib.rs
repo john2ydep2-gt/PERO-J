@@ -623,7 +623,12 @@ impl ExplorerContract {
         env.storage().persistent().set(&DataKey::EventLog(seq), &event);
         env.storage().persistent().extend_ttl(&DataKey::EventLog(seq), EVENT_TTL_MIN, EVENT_TTL_MAX);
         let next_seq = seq.checked_add(1).unwrap_or_else(|| panic_with_error!(&env, Error::LimitExceeded));
-        env.storage().instance().set(&DataKey::EventSeq, &next_seq);
+        env.storage().persistent().set(&DataKey::EventSeq, &next_seq);
+        env.storage().persistent().extend_ttl(
+            &DataKey::EventSeq,
+            EVENTSEQ_TTL_THRESHOLD,
+            EVENTSEQ_TTL_BUMP,
+        );
         Self::bump_ttl(&env);
     }
 
